@@ -1,0 +1,15 @@
+
+===== train
+      cpu fp64  loss: 2.306 2.310 2.004 1.569 1.040 1.431 0.332
+      fp32      loss: 2.306 2.310 2.004 1.569 1.040 1.433 0.332
+      fp16      loss: 2.306 2.310 2.004 1.569 1.040 1.353 0.251
+      bf16      loss: 2.306 2.310 2.004 1.567 1.039 1.549 0.329
+OK    train fp32: largest loss difference, first 50 steps       err=6.8e-06 limit=2e-02
+OK    train fp32: final loss minus CPU                      err=1.3e-05 limit=2e-02
+OK    train fp16: largest loss difference, first 50 steps       err=3.2e-04 limit=1e-01
+OK    train fp16: final loss minus CPU                      err=-8.4e-02 limit=1e-01
+OK    train bf16: largest loss difference, first 50 steps       err=3.7e-03 limit=1e-01
+OK    train bf16: final loss minus CPU                      err=-3.4e-03 limit=1e-01
+
+FAILED GROUPS: none
+[gpu.sh] exit=0 | kernel: no new messages | max 67 C

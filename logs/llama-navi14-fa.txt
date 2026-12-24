@@ -1,0 +1,6 @@
+navi14-fa        Qwen3-4B-Q4_K_M              pp512     1292.4 t/s   (min 1269.5, max 1295.8)
+navi14-fa        Qwen3-4B-Q4_K_M              pp2048    1197.5 t/s   (min 1197.1, max 1199.4)
+navi14-fa        Qwen3-4B-Q4_K_M              tg128       62.5 t/s   (min 62.5, max 62.5)
+navi14-fa        Qwen2.5-7B-Instruct-Q4_K_M   pp512      753.1 t/s   (min 748.4, max 754.7)
+navi14-fa        Qwen2.5-7B-Instruct-Q4_K_M   pp2048     731.4 t/s   (min 730.5, max 731.8)
+navi14-fa        Qwen2.5-7B-Instruct-Q4_K_M   tg128       41.5 t/s   (min 41.5, max 41.5)

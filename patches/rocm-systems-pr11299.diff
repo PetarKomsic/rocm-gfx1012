@@ -1,0 +1,118 @@
+diff --git a/projects/rocr-runtime/libhsakmt/src/libhsakmt.h b/projects/rocr-runtime/libhsakmt/src/libhsakmt.h
+index 77b84a773d26..15a44c249d59 100644
+--- a/projects/rocr-runtime/libhsakmt/src/libhsakmt.h
++++ b/projects/rocr-runtime/libhsakmt/src/libhsakmt.h
+@@ -290,6 +290,9 @@ uint32_t hsakmt_get_sgpr_size_per_cu(uint32_t gfxv);
+ extern "C" {
+ #endif
+ 
++uint32_t hsakmt_get_num_waves(HsaNodeProperties *node, uint32_t gfxv,
++			    uint32_t cu_num);
++
+ int hsakmt_safe_env_to_int(const char* envvar, int default_val);
+ 
+ #ifdef __cplusplus
+diff --git a/projects/rocr-runtime/libhsakmt/src/queues.c b/projects/rocr-runtime/libhsakmt/src/queues.c
+index dfbfc9687919..8391669abd42 100644
+--- a/projects/rocr-runtime/libhsakmt/src/queues.c
++++ b/projects/rocr-runtime/libhsakmt/src/queues.c
+@@ -169,13 +169,15 @@ uint32_t hsakmt_get_sgpr_size_per_cu(uint32_t gfxv)
+ 	return sgpr_size;
+ }
+ 
+-static uint32_t get_num_waves(HsaNodeProperties *node, uint32_t gfxv,
+-			      uint32_t cu_num)
++uint32_t hsakmt_get_num_waves(HsaNodeProperties *node, uint32_t gfxv,
++			    uint32_t cu_num)
+ {
+ 	uint32_t wave_num = 0;
+ 
+ 	if (gfxv < GFX_VERSION_NAVI10)
+ 		wave_num = MIN(cu_num * 40, node->NumShaderBanks / node->NumArrays * 512);
++	else if (gfxv < GFX_VERSION_GFX1250)
++		wave_num = cu_num * 32;
+ 	else
+ 		wave_num = cu_num * node->NumSIMDPerCU * node->MaxWavesPerSIMD;
+ 
+@@ -385,7 +387,7 @@ static bool update_ctx_save_restore_size(HsaKFDContext *ctx, uint32_t nodeid, st
+ 	if (node.NumFComputeCores && node.NumSIMDPerCU) {
+ 		uint32_t ctl_stack_size, wg_data_size;
+ 		uint32_t cu_num = node.NumFComputeCores / node.NumSIMDPerCU / node.NumXcc;
+-		uint32_t wave_num = get_num_waves(&node, q->gfxv, cu_num);
++		uint32_t wave_num = hsakmt_get_num_waves(&node, q->gfxv, cu_num);
+ 
+ 		ctl_stack_size = wave_num * CNTL_STACK_BYTES_PER_WAVE(q->gfxv) + 8;
+ 		wg_data_size = cu_num * WG_CONTEXT_DATA_SIZE_PER_CU(q->gfxv, node);
+diff --git a/projects/rocr-runtime/libhsakmt/tests/kfdtest/CMakeLists.txt b/projects/rocr-runtime/libhsakmt/tests/kfdtest/CMakeLists.txt
+index ae8bfbdf42ae..faf676aac14a 100644
+--- a/projects/rocr-runtime/libhsakmt/tests/kfdtest/CMakeLists.txt
++++ b/projects/rocr-runtime/libhsakmt/tests/kfdtest/CMakeLists.txt
+@@ -267,6 +267,7 @@ set (SRC_FILES gtest-1.6.0/gtest-all.cpp
+   src/KFDEventTest.cpp
+   src/KFDQMTest.cpp
+   src/KFDCWSRTest.cpp
++  src/test_queue_context.cpp
+   src/KFDExceptionTest.cpp
+   src/KFDGraphicsInterop.cpp
+   src/KFDPerfCounters.cpp
+diff --git a/projects/rocr-runtime/libhsakmt/tests/kfdtest/src/test_queue_context.cpp b/projects/rocr-runtime/libhsakmt/tests/kfdtest/src/test_queue_context.cpp
+new file mode 100644
+index 000000000000..b492740b23d6
+--- /dev/null
++++ b/projects/rocr-runtime/libhsakmt/tests/kfdtest/src/test_queue_context.cpp
+@@ -0,0 +1,55 @@
++// Copyright © Advanced Micro Devices, Inc., or its affiliates.
++// SPDX-License-Identifier:  MIT
++
++#include <gtest/gtest.h>
++
++#include "GoogleTestExtension.hpp"
++
++#include "../../../src/libhsakmt.h"
++
++class QueueContextSizingTest : public testing::Test {
++ protected:
++    QueueContextSizingTest() {
++        node.NumShaderBanks = 4;
++        node.NumArrays = 2;
++        node.NumSIMDPerCU = 4;
++        node.MaxWavesPerSIMD = 10;
++    }
++
++    HsaNodeProperties node = {};
++};
++
++TEST_F(QueueContextSizingTest, PreNaviUsesFortyWavesPerCu) {
++    TEST_START(TESTPROFILE_RUNALL)
++
++    EXPECT_EQ(800u, hsakmt_get_num_waves(&node, GFX_VERSION_NAVI10 - 1, 20));
++
++    TEST_END
++}
++
++TEST_F(QueueContextSizingTest, PreNaviCapsWavesPerShaderEngine) {
++    TEST_START(TESTPROFILE_RUNALL)
++
++    EXPECT_EQ(1024u, hsakmt_get_num_waves(&node, GFX_VERSION_NAVI10 - 1, 64));
++
++    TEST_END
++}
++
++TEST_F(QueueContextSizingTest, Navi14MatchesKfdWaveCount) {
++    TEST_START(TESTPROFILE_RUNALL)
++
++    EXPECT_EQ(640u, hsakmt_get_num_waves(&node, GFX_VERSION_NAVI14, 20));
++
++    TEST_END
++}
++
++TEST_F(QueueContextSizingTest, FixedWaveCountIncludesNavi10AndExcludesGfx1250) {
++    TEST_START(TESTPROFILE_RUNALL)
++
++    node.MaxWavesPerSIMD = 16;
++    EXPECT_EQ(640u, hsakmt_get_num_waves(&node, GFX_VERSION_NAVI10, 20));
++    EXPECT_EQ(640u, hsakmt_get_num_waves(&node, GFX_VERSION_GFX1250 - 1, 20));
++    EXPECT_EQ(1280u, hsakmt_get_num_waves(&node, GFX_VERSION_GFX1250, 20));
++
++    TEST_END
++}

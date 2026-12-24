@@ -1,0 +1,13 @@
+diff --git a/scripts/build.sh b/scripts/build.sh
+index c3e9bba..b3186f2 100755
+--- a/scripts/build.sh
++++ b/scripts/build.sh
+@@ -80,7 +80,7 @@ chmod +x bin/amdclang++ bin-asm/amdclang++
+ # 6) logic: rocBLAS's generic fallback + navi21 (gfx1030) tuned fp16 (HHS, HB) and fp32 (SB), retargeted
+ L=rocm-libraries/projects/rocblas/library/src/blas3/Tensile/Logic/asm_full
+ rm -rf logic
+-tensile-venv/bin/python -I "$HERE/retarget.py" --arch "$ARCH" "$L" logic '(HHS_BH|_SB|_HB)(_GB)?\.yaml$'
++tensile-venv/bin/python -I "$HERE/retarget.py" --arch "$ARCH" "$L" logic '(HHS_BH|I8II_BH|_SB|_HB)(_GB)?\.yaml$'
+ 
+ # 7) build the library the way rocBLAS does (lazy loading, one directory per architecture)
+ T=rocm-libraries/shared/tensile

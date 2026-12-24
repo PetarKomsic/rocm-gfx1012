@@ -1,0 +1,5 @@
+i8 NN  wrong shapes 0/150 []  TOPS 2048³ 8.16, 4096x384x1536 8.72, 256³ 2.97
+i8 NT  wrong shapes 0/150 []  TOPS 2048³ 14.85, 4096x384x1536 14.79, 256³ 3.51
+i8 TN  wrong shapes 0/150 []  TOPS 2048³ 7.71, 4096x384x1536 7.62, 256³ 2.45
+i8 TT  wrong shapes 0/150 []  TOPS 2048³ 11.72, 4096x384x1536 8.87, 256³ 2.96
+[gpu.sh] exit=0 | kernel: no new messages

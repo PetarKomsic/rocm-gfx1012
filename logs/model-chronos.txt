@@ -1,0 +1,5 @@
+Loading weights:   0%|          | 0/170 [00:00<?, ?it/s]Loading weights:  80%|████████  | 136/170 [00:00<00:00, 994.18it/s]Loading weights: 100%|██████████| 170/170 [00:00<00:00, 909.46it/s]
+Loading weights:   0%|          | 0/170 [00:00<?, ?it/s]Loading weights:   5%|▍         | 8/170 [00:00<00:02, 79.04it/s]Loading weights:  40%|████      | 68/170 [00:00<00:00, 383.08it/s]Loading weights:  82%|████████▏ | 139/170 [00:00<00:00, 529.89it/s]Loading weights: 100%|██████████| 170/170 [00:00<00:00, 481.33it/s]
+difference GPU/CPU 1.1e-06, forecast error 0.40%
+32 series: GPU 131 ms, CPU 847 ms, VRAM 0.52 GB
+[gpu.sh] exit=0 | kernel: no new messages

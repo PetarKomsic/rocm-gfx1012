@@ -1,0 +1,13 @@
+
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+epoch 1/8  loss 1.289  test 50.3%  1813 images/s
+epoch 2/8  loss 0.920  test 60.6%  3222 images/s
+epoch 3/8  loss 0.694  test 72.0%  3211 images/s
+epoch 4/8  loss 0.544  test 80.5%  3212 images/s
+epoch 5/8  loss 0.430  test 76.6%  3206 images/s
+epoch 6/8  loss 0.333  test 85.3%  3207 images/s
+epoch 7/8  loss 0.229  test 88.3%  3217 images/s
+epoch 8/8  loss 0.168  test 89.3%  3225 images/s
+peak VRAM: 1.11 GB, weights in .cache/cnn.pt
+[gpu.sh] exit=0 | kernel: no new messages

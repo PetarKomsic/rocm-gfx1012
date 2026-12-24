@@ -1,0 +1,12 @@
+/.venv/
+/.cache/
+/src/
+/build/
+/tools/
+/models/
+/out/
+/logs/*.big
+__pycache__/
+*.o
+*.so
+*.gguf

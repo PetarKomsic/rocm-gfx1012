@@ -1,0 +1,12 @@
+rocm           Qwen3-4B-Q4_K_M              tg32    depth      0      62.6 t/s
+rocm           Qwen3-4B-Q4_K_M              tg32    depth   1024      59.6 t/s
+rocm           Qwen3-4B-Q4_K_M              tg32    depth   4096      51.3 t/s
+vulkan         Qwen3-4B-Q4_K_M              tg32    depth      0      62.4 t/s
+vulkan         Qwen3-4B-Q4_K_M              tg32    depth   1024      57.4 t/s
+vulkan         Qwen3-4B-Q4_K_M              tg32    depth   4096      48.1 t/s
+rocm           Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth      0      41.2 t/s
+rocm           Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth   1024      40.6 t/s
+rocm           Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth   4096      39.1 t/s
+vulkan         Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth      0      38.3 t/s
+vulkan         Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth   1024      36.3 t/s
+vulkan         Qwen2.5-7B-Instruct-Q4_K_M   tg32    depth   4096      36.0 t/s

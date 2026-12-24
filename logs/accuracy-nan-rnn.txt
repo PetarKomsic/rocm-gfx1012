@@ -1,0 +1,41 @@
+
+===== rnn
+OK    fp32 RNN: output                                            err=3.1e-07 limit=1e-04
+OK    fp32 RNN: grad input                                       err=3.6e-07 limit=1e-04
+OK    fp32 RNN: grad weights                                      err=8.0e-07 limit=1e-04
+OK    fp32 RNN without MIOpen: output                                err=3.7e-07 limit=1e-04
+OK    fp32 RNN without MIOpen: grad input                           err=3.7e-07 limit=1e-04
+OK    fp32 RNN without MIOpen: grad weights                          err=2.2e-07 limit=1e-04
+OK    fp32 RNN bidirectional: output                                 err=4.7e-07 limit=1e-04
+OK    fp32 RNN bidirectional: grad input                            err=4.8e-07 limit=1e-04
+OK    fp32 RNN bidirectional: grad weights                           err=7.0e-07 limit=1e-04
+OK    fp32 RNN bidirectional without MIOpen: output                     err=5.0e-07 limit=1e-04
+OK    fp32 RNN bidirectional without MIOpen: grad input                err=3.2e-07 limit=1e-04
+OK    fp32 RNN bidirectional without MIOpen: grad weights               err=3.4e-07 limit=1e-04
+OK    fp32 GRU: output                                            err=1.8e-07 limit=1e-04
+OK    fp32 GRU: grad input                                       err=5.1e-07 limit=1e-04
+OK    fp32 GRU: grad weights                                      err=6.8e-07 limit=1e-04
+OK    fp32 GRU without MIOpen: output                                err=1.9e-07 limit=1e-04
+OK    fp32 GRU without MIOpen: grad input                           err=2.7e-07 limit=1e-04
+OK    fp32 GRU without MIOpen: grad weights                          err=2.5e-07 limit=1e-04
+OK    fp32 GRU bidirectional: output                                 err=3.1e-07 limit=1e-04
+OK    fp32 GRU bidirectional: grad input                            err=7.5e-07 limit=1e-04
+OK    fp32 GRU bidirectional: grad weights                           err=7.2e-07 limit=1e-04
+OK    fp32 GRU bidirectional without MIOpen: output                     err=3.2e-07 limit=1e-04
+OK    fp32 GRU bidirectional without MIOpen: grad input                err=2.8e-07 limit=1e-04
+OK    fp32 GRU bidirectional without MIOpen: grad weights               err=2.6e-07 limit=1e-04
+OK    fp32 LSTM: output                                           err=2.1e-07 limit=1e-04
+OK    fp32 LSTM: grad input                                      err=2.7e-07 limit=1e-04
+OK    fp32 LSTM: grad weights                                     err=7.1e-07 limit=1e-04
+OK    fp32 LSTM without MIOpen: output                               err=1.8e-07 limit=1e-04
+OK    fp32 LSTM without MIOpen: grad input                          err=7.4e-07 limit=1e-04
+OK    fp32 LSTM without MIOpen: grad weights                         err=3.1e-07 limit=1e-04
+OK    fp32 LSTM bidirectional: output                                err=2.6e-07 limit=1e-04
+OK    fp32 LSTM bidirectional: grad input                           err=8.1e-07 limit=1e-04
+OK    fp32 LSTM bidirectional: grad weights                          err=7.3e-07 limit=1e-04
+OK    fp32 LSTM bidirectional without MIOpen: output                    err=2.7e-07 limit=1e-04
+OK    fp32 LSTM bidirectional without MIOpen: grad input               err=3.9e-07 limit=1e-04
+OK    fp32 LSTM bidirectional without MIOpen: grad weights              err=3.2e-07 limit=1e-04
+
+FAILED GROUPS: none
+[gpu.sh] exit=0 | kernel: no new messages | max 55 C

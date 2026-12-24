@@ -1,0 +1,6 @@
+rocm-block64      Qwen3-4B-Q4_K_M              pp512      714.7 t/s   (min 709.5, max 716.3)
+rocm-block64      Qwen3-4B-Q4_K_M              pp2048     654.7 t/s   (min 653.5, max 656.0)
+rocm-block64      Qwen3-4B-Q4_K_M              tg128       61.7 t/s   (min 61.7, max 61.7)
+rocm-block64      Qwen2.5-7B-Instruct-Q4_K_M   pp512      445.2 t/s   (min 439.5, max 445.5)
+rocm-block64      Qwen2.5-7B-Instruct-Q4_K_M   pp2048     428.2 t/s   (min 428.2, max 428.4)
+rocm-block64      Qwen2.5-7B-Instruct-Q4_K_M   tg128       41.0 t/s   (min 41.0, max 41.0)

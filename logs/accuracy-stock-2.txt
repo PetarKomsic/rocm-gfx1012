@@ -1,0 +1,176 @@
+
+===== blas
+OK    fp32 addmm beta=0.5 alpha=2                                err=9.5e-07 limit=1e-06
+OK    fp32 bmm 8x65x129x33                                       err=3.9e-07 limit=1e-06
+OK    fp32 bmm 512x64x32x64                                      err=2.5e-07 limit=1e-06
+OK    fp32 bmm outer product K=1                              err=3.0e-08 limit=1e-06
+OK    fp32 baddbmm                                               err=3.2e-07 limit=1e-06
+OK    fp32 mv                                                    err=8.8e-08 limit=1e-06
+OK    fp32 mv T                                                  err=1.5e-07 limit=1e-06
+OK    fp32 dot                                                   err=3.4e-07 limit=1e-06
+OK    fp32 ger                                                   err=3.0e-08 limit=1e-06
+OK    fp16 addmm beta=0.5 alpha=2                                err=4.5e-04 limit=8e-03
+OK    fp16 bmm 8x65x129x33                                       err=2.6e-04 limit=8e-03
+OK    fp16 bmm 512x64x32x64                                      err=3.4e-04 limit=8e-03
+OK    fp16 bmm outer product K=1                              err=2.4e-04 limit=8e-03
+OK    fp16 baddbmm                                               err=2.7e-04 limit=8e-03
+OK    fp16 mv                                                    err=3.9e-04 limit=8e-03
+OK    fp16 mv T                                                  err=3.0e-04 limit=8e-03
+OK    fp16 dot                                                   err=2.4e-04 limit=8e-03
+OK    fp16 ger                                                   err=2.4e-04 limit=8e-03
+OK    bf16 addmm beta=0.5 alpha=2                                err=3.1e-03 limit=6e-02
+OK    bf16 bmm 8x65x129x33                                       err=2.1e-03 limit=6e-02
+OK    bf16 bmm 512x64x32x64                                      err=3.1e-03 limit=6e-02
+OK    bf16 bmm outer product K=1                              err=2.0e-03 limit=6e-02
+OK    bf16 baddbmm                                               err=2.1e-03 limit=6e-02
+OK    bf16 mv                                                    err=3.4e-03 limit=6e-02
+OK    bf16 mv T                                                  err=2.7e-03 limit=6e-02
+OK    bf16 dot                                                   err=9.9e-04 limit=6e-02
+OK    bf16 ger                                                   err=2.0e-03 limit=6e-02
+
+===== attention
+OK    fp32 SDPA no mask: output                                 err=5.1e-07 limit=1e-05
+OK    fp32 SDPA no mask: grad q                                err=4.7e-07 limit=1e-05
+OK    fp32 SDPA no mask: grad k                                err=4.5e-07 limit=1e-05
+OK    fp32 SDPA no mask: grad v                                err=6.0e-07 limit=1e-05
+OK    fp32 SDPA causal: output                                    err=2.7e-07 limit=1e-05
+OK    fp32 SDPA causal: grad q                                   err=2.7e-07 limit=1e-05
+OK    fp32 SDPA causal: grad k                                   err=6.5e-07 limit=1e-05
+OK    fp32 SDPA causal: grad v                                   err=6.0e-07 limit=1e-05
+OK    fp32 SDPA bool mask: output                                err=6.4e-07 limit=1e-05
+OK    fp32 SDPA bool mask: grad q                               err=4.2e-07 limit=1e-05
+OK    fp32 SDPA bool mask: grad k                               err=3.4e-07 limit=1e-05
+OK    fp32 SDPA bool mask: grad v                               err=6.6e-07 limit=1e-05
+OK    fp16 SDPA no mask: output                                 err=2.1e-04 limit=1e-02
+OK    fp16 SDPA no mask: grad q                                err=3.5e-04 limit=1e-02
+OK    fp16 SDPA no mask: grad k                                err=3.0e-04 limit=1e-02
+OK    fp16 SDPA no mask: grad v                                err=3.6e-04 limit=1e-02
+OK    fp16 SDPA causal: output                                    err=2.7e-04 limit=1e-02
+OK    fp16 SDPA causal: grad q                                   err=2.8e-04 limit=1e-02
+OK    fp16 SDPA causal: grad k                                   err=2.6e-04 limit=1e-02
+OK    fp16 SDPA causal: grad v                                   err=3.7e-04 limit=1e-02
+OK    fp16 SDPA bool mask: output                                err=3.0e-04 limit=1e-02
+OK    fp16 SDPA bool mask: grad q                               err=2.9e-04 limit=1e-02
+OK    fp16 SDPA bool mask: grad k                               err=2.8e-04 limit=1e-02
+OK    fp16 SDPA bool mask: grad v                               err=3.2e-04 limit=1e-02
+OK    bf16 SDPA no mask: output                                 err=1.6e-03 limit=8e-02
+OK    bf16 SDPA no mask: grad q                                err=2.8e-03 limit=8e-02
+OK    bf16 SDPA no mask: grad k                                err=2.4e-03 limit=8e-02
+OK    bf16 SDPA no mask: grad v                                err=3.3e-03 limit=8e-02
+OK    bf16 SDPA causal: output                                    err=2.2e-03 limit=8e-02
+OK    bf16 SDPA causal: grad q                                   err=2.2e-03 limit=8e-02
+OK    bf16 SDPA causal: grad k                                   err=2.0e-03 limit=8e-02
+OK    bf16 SDPA causal: grad v                                   err=2.9e-03 limit=8e-02
+OK    bf16 SDPA bool mask: output                                err=2.4e-03 limit=8e-02
+OK    bf16 SDPA bool mask: grad q                               err=2.3e-03 limit=8e-02
+OK    bf16 SDPA bool mask: grad k                               err=2.1e-03 limit=8e-02
+OK    bf16 SDPA bool mask: grad v                               err=2.5e-03 limit=8e-02
+
+===== norm
+OK    fp32 LayerNorm: output                                      err=1.4e-07 limit=2e-05
+OK    fp32 LayerNorm: grad x                                     err=1.9e-07 limit=2e-05
+OK    fp32 LayerNorm: grad w                                     err=1.1e-07 limit=2e-05
+OK    fp32 LayerNorm: grad b                                     err=1.1e-07 limit=2e-05
+OK    fp32 RMSNorm: output                                        err=1.8e-07 limit=2e-05
+OK    fp32 RMSNorm: grad x                                       err=2.1e-07 limit=2e-05
+OK    fp32 RMSNorm: grad w                                       err=1.3e-07 limit=2e-05
+OK    fp32 GroupNorm: output                                      err=1.1e-07 limit=2e-05
+OK    fp32 GroupNorm: grad x                                     err=1.8e-07 limit=2e-05
+OK    fp32 GroupNorm: grad w                                     err=1.1e-07 limit=2e-05
+OK    fp32 GroupNorm: grad b                                     err=8.4e-08 limit=2e-05
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+OK    fp32 BatchNorm: output                                      err=8.4e-08 limit=2e-05
+OK    fp32 BatchNorm: grad x                                     err=1.7e-07 limit=2e-05
+OK    fp32 BatchNorm: grad w                                     err=1.6e-07 limit=2e-05
+OK    fp32 BatchNorm: grad b                                     err=8.9e-08 limit=2e-05
+OK    fp16 LayerNorm: output                                      err=2.4e-04 limit=1e-02
+OK    fp16 LayerNorm: grad x                                     err=2.7e-04 limit=1e-02
+OK    fp16 LayerNorm: grad w                                     err=3.8e-04 limit=1e-02
+OK    fp16 LayerNorm: grad b                                     err=2.2e-04 limit=1e-02
+OK    fp16 RMSNorm: output                                        err=3.1e-04 limit=1e-02
+OK    fp16 RMSNorm: grad x                                       err=2.7e-04 limit=1e-02
+OK    fp16 RMSNorm: grad w                                       err=3.7e-04 limit=1e-02
+OK    fp16 GroupNorm: output                                      err=2.7e-04 limit=1e-02
+OK    fp16 GroupNorm: grad x                                     err=7.6e-04 limit=1e-02
+OK    fp16 GroupNorm: grad w                                     err=4.9e-04 limit=1e-02
+OK    fp16 GroupNorm: grad b                                     err=2.3e-04 limit=1e-02
+OK    fp16 BatchNorm: output                                      err=2.7e-04 limit=1e-02
+OK    fp16 BatchNorm: grad x                                     err=3.2e-04 limit=1e-02
+OK    fp16 BatchNorm: grad w                                     err=3.1e-04 limit=1e-02
+OK    fp16 BatchNorm: grad b                                     err=2.3e-04 limit=1e-02
+OK    bf16 LayerNorm: output                                      err=1.9e-03 limit=9e-02
+OK    bf16 LayerNorm: grad x                                     err=2.1e-03 limit=9e-02
+OK    bf16 LayerNorm: grad w                                     err=3.1e-03 limit=9e-02
+OK    bf16 LayerNorm: grad b                                     err=1.8e-03 limit=9e-02
+OK    bf16 RMSNorm: output                                        err=2.5e-03 limit=9e-02
+OK    bf16 RMSNorm: grad x                                       err=2.2e-03 limit=9e-02
+OK    bf16 RMSNorm: grad w                                       err=1.6e-03 limit=9e-02
+OK    bf16 GroupNorm: output                                      err=2.1e-03 limit=9e-02
+OK    bf16 GroupNorm: grad x                                     err=5.7e-03 limit=9e-02
+OK    bf16 GroupNorm: grad w                                     err=5.1e-03 limit=9e-02
+OK    bf16 GroupNorm: grad b                                     err=1.9e-03 limit=9e-02
+OK    bf16 BatchNorm: output                                      err=2.2e-03 limit=9e-02
+OK    bf16 BatchNorm: grad x                                     err=2.6e-03 limit=9e-02
+OK    bf16 BatchNorm: grad w                                     err=3.7e-03 limit=9e-02
+OK    bf16 BatchNorm: grad b                                     err=1.9e-03 limit=9e-02
+
+===== rnn
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-14-e73e46/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-14-e73e46/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 RNN                                                   RuntimeError: miopenStatusUnknownError
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-19-86cc19/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-19-86cc19/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 RNN bidirectional                                        RuntimeError: miopenStatusUnknownError
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-26-ff1b26/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-26-ff1b26/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 GRU                                                   RuntimeError: miopenStatusUnknownError
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-29-dc0a34/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-29-dc0a34/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 GRU bidirectional                                        RuntimeError: miopenStatusUnknownError
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-40-df6f29/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-40-df6f29/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 LSTM                                                  RuntimeError: miopenStatusUnknownError
+MIOpen: Error [Compile] 'hiprtcCompileProgram(prog.get(), c_options.size(), c_options.data())' gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp: HIPRTC_ERROR_COMPILATION (6)
+MIOpen: Error [BuildHip] HIPRTC status = HIPRTC_ERROR_COMPILATION (6), source file: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+MIOpen: Warning [BuildHip] In file included from /tmp/comgr-44615-51-428b0f/input/gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp:26:
+/tmp/comgr-44615-51-428b0f/include/config.hpp:27:2: error: No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+   27 | #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
+      |  ^
+1 error generated when compiling for gfx1012.
+MIOpen Error: host:/__w/rockrel/rockrel/rocm-libraries/projects/miopen/src/hipoc/hipoc_program.cpp:204: Code object build failed. Source: gridwise_generic_reduction_first_call_blockwise_reduce_partial_dims.cpp
+ERROR fp32 LSTM bidirectional                                       RuntimeError: miopenStatusUnknownError
+failed: 6
+
+FAILED GROUPS: rnn (1)
+[gpu.sh] exit=1 | kernel: no new messages

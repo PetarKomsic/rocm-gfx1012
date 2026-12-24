@@ -1,0 +1,1271 @@
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 08b0d07e9..211f6c359 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -79,6 +79,7 @@
+ 
+ // RDNA removes MFMA, dp4a, xnack, acc registers, wave size is 32
+ #define GGML_CUDA_CC_RDNA1      (GGML_CUDA_CC_OFFSET_AMD + 0x1010) // RX 5000
++#define GGML_CUDA_CC_NAVI14     (GGML_CUDA_CC_OFFSET_AMD + 0x1012) // RX 5500
+ #define GGML_CUDA_CC_RDNA2      (GGML_CUDA_CC_OFFSET_AMD + 0x1030) // RX 6000, minimum for dp4a
+ #define GGML_CUDA_CC_RDNA3      (GGML_CUDA_CC_OFFSET_AMD + 0x1100) // RX 7000, minimum for WMMA
+ #define GGML_CUDA_CC_RDNA3_5    (GGML_CUDA_CC_OFFSET_AMD + 0x1150) // AI 370, AI Max 395 laptops.
+@@ -812,7 +813,7 @@ static __device__ __forceinline__ uint32_t __hgt2_mask(const half2 a, const half
+ 
+ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
+ #if defined(GGML_USE_HIP)
+-#if defined(CDNA) || defined(RDNA2) || defined(__gfx906__)
++#if defined(CDNA) || defined(RDNA2) || defined(__gfx906__) || defined(__gfx1011__) || defined(__gfx1012__)
+     c = __builtin_amdgcn_sdot4(a, b, c, false);
+ #elif defined(RDNA3) || defined(RDNA4_M) || defined(RDNA4)
+     c = __builtin_amdgcn_sudot4( true, a, true, b, c, false);
+@@ -859,9 +860,9 @@ static __device__ __forceinline__ void ggml_cuda_mad(float & acc, const float2 v
+     acc += v.y*u.y;
+ }
+ 
+-#if defined(GGML_USE_HIP) && (defined(RDNA2) || defined(RDNA3) || defined(RDNA4_M) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
++#if defined(GGML_USE_HIP) && (defined(__gfx1011__) || defined(__gfx1012__) || defined(RDNA2) || defined(RDNA3) || defined(RDNA4_M) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
+ #define V_DOT2_F32_F16_AVAILABLE
+-#endif // defined(GGML_USE_HIP) && (defined(RDNA2) || defined(RDNA3) || defined(RDNA4_M) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
++#endif // defined(GGML_USE_HIP) && (defined(__gfx1011__) || defined(__gfx1012__) || defined(RDNA2) || defined(RDNA3) || defined(RDNA4_M) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
+ 
+ static __device__ __forceinline__ void ggml_cuda_mad(float & acc, const half2 v, const half2 u) {
+ #ifdef V_DOT2_F32_F16_AVAILABLE
+@@ -1538,6 +1539,10 @@ struct ggml_backend_cuda_context {
+     ggml_cuda_pool & pool() {
+         return pool(device);
+     }
++
++    // src1 of the last MUL_MAT and its Q8_1 copy, the next ones often have the same src1 (e.g. Q, K and V)
++    const ggml_tensor * mm_src1 = nullptr;
++    std::unique_ptr<ggml_cuda_pool_alloc<char>> mm_src1_q8_1;
+ };
+ 
+ struct ggml_cuda_mm_fusion_args_host {
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index b54802f9e..358ffd125 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -1583,6 +1583,15 @@ void launch_fattn(
+             }
+         }
+ 
++        // Measured on RX 5500 XT: a few warps per SIMD are faster than as many parallel blocks as the GPU can hold.
++        // The number of KV cells per block is limited because of the rounding errors of the FP16 sums.
++        if (cc == GGML_CUDA_CC_NAVI14) {
++            const int nwarps_dst = ntiles_dst*nwarps;
++            const int n_kv_block = nwarps_dst <= 160 ? 1024 : 2048;
++            parallel_blocks = nwarps_dst <= 160 ? std::max((ncols < 64 ? 128 : 256)/nwarps_dst, 2) : 1;
++            parallel_blocks = std::min(std::max(parallel_blocks, int((n_kv + n_kv_block - 1)/n_kv_block)), ntiles_KV);
++        }
++
+         blocks_num.x = ntiles_x;
+         blocks_num.y = parallel_blocks;
+         blocks_num.z = ntiles_z_gqa*K->ne[2]*Q->ne[3];
+diff --git a/ggml/src/ggml-cuda/fattn-navi14.cu b/ggml/src/ggml-cuda/fattn-navi14.cu
+new file mode 100644
+index 000000000..91b2480e5
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-navi14.cu
+@@ -0,0 +1,311 @@
++#include "fattn-navi14.cuh"
++#include "fattn-common.cuh"
++
++#include <cfloat>
++
++#if defined(GGML_USE_HIP)
++
++// Each thread calculates one Q column and keeps Q and the VKQ sums in registers. All threads of a warp have the same K/V head.
++// V goes into scalar registers. K goes into vector registers, 8 neighboring threads load different parts and share them with DPP8.
++// Scalar loads alone are not fast enough for both. There is no shared memory and no barrier.
++
++static constexpr int FATTN_NAVI14_D        = 128; // head size
++static constexpr int FATTN_NAVI14_NWARPS   = 2;   // warps per CUDA block
++static constexpr int FATTN_NAVI14_NSIMDS   = 44;
++static constexpr int FATTN_NAVI14_NBATCH_K = 8;   // KV cells per iteration
++static constexpr int FATTN_NAVI14_NFLUSH   = 128; // max. iterations before the FP16 sums are added to FP32 sums in dst
++
++#if defined(__gfx1012__)
++typedef int fattn_navi14_int4  __attribute__((ext_vector_type(4)));
++typedef int fattn_navi14_int16 __attribute__((ext_vector_type(16), aligned(4)));
++
++// ptr must be the same for all threads of the warp
++static __device__ __forceinline__ fattn_navi14_int16 fattn_navi14_load_scalar(const char * ptr) {
++    return *(const __attribute__((address_space(4))) fattn_navi14_int16 *) (uintptr_t) ptr;
++}
++
++// ptr must be the same for all threads of the warp, only offset can be different
++static __device__ __forceinline__ fattn_navi14_int4 fattn_navi14_load_vector(const char * ptr, const uint32_t offset) {
++    const __attribute__((address_space(1))) char * ptr_global = (const __attribute__((address_space(1))) char *) (uintptr_t) ptr;
++    asm("" : "+s"(ptr_global)); // keeps the address in scalar registers
++    return *(const __attribute__((address_space(1))) fattn_navi14_int4 *) (ptr_global + offset);
++}
++
++// dst = (VKQ + dst*scale_dst)*scale
++template <bool add_dst>
++static __device__ __forceinline__ void fattn_navi14_store(float4 * dst, const int * VKQ, const float scale_dst, const float scale) {
++#pragma unroll
++    for (int i = 0; i < FATTN_NAVI14_D/4; ++i) {
++        const float2 lo  = __half22float2(__builtin_bit_cast(half2, VKQ[2*i + 0]));
++        const float2 hi  = __half22float2(__builtin_bit_cast(half2, VKQ[2*i + 1]));
++        const float4 old = add_dst ? dst[i] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        dst[i] = make_float4(
++            (lo.x + old.x*scale_dst)*scale, (lo.y + old.y*scale_dst)*scale, (hi.x + old.z*scale_dst)*scale, (hi.y + old.w*scale_dst)*scale);
++        if (i % 8 == 7) {
++            __builtin_amdgcn_sched_barrier(0); // saves registers
++        }
++    }
++}
++#endif // defined(__gfx1012__)
++
++__launch_bounds__(FATTN_NAVI14_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void flash_attn_navi14(
++        const char * __restrict__ Q, const char * __restrict__ K, const char * __restrict__ V, const char * __restrict__ mask,
++        float * __restrict__ dst, const float scale, const int ncols, const int gqa_ratio, const int n_head, const int n_kv,
++        const int64_t nb01, const int64_t nb02, const int64_t nb11, const int64_t nb12, const int64_t nb21, const int64_t nb22, const int64_t nb31) {
++#if defined(__gfx1012__)
++    constexpr int D        = FATTN_NAVI14_D;
++    constexpr int nbatch_K = FATTN_NAVI14_NBATCH_K;
++    constexpr int nsteps_K = nbatch_K/2;            // 4 rows times half a row per step
++    constexpr int nlines   = D*sizeof(half)/64;     // cache lines per K/V row
++
++    const int tid = threadIdx.y*ggml_cuda_get_physical_warp_size() + threadIdx.x;
++    // of all Q columns with the same K/V head, the last ones come first because they usually see the most KV cells
++    const int col = (gridDim.y - 1 - blockIdx.y)*blockDim.x*blockDim.y + tid;
++    if (__builtin_amdgcn_ballot_w32(col < ncols) == 0) {
++        return;
++    }
++    const int col_Q = min(col, ncols - 1); // all threads of the warp need to stay active because they share K
++    const int token = col_Q / gqa_ratio;
++    const int head  = col_Q % gqa_ratio + blockIdx.x*gqa_ratio;
++
++    // KQ is calculated as log2, the exponential function is then a single instruction
++    const float log2e = 1.44269504f;
++
++    half2 q[D/2];
++    {
++        const float4 * Q_col = (const float4 *) (Q + token*nb01 + head*nb02);
++        float4 tmp[D/4];
++#pragma unroll
++        for (int i = 0; i < D/4; ++i) {
++            tmp[i] = Q_col[i];
++        }
++        __builtin_amdgcn_sched_barrier(0);
++#pragma unroll
++        for (int i = 0; i < D/4; ++i) {
++            q[2*i + 0] = make_half2(tmp[i].x*(scale*log2e), tmp[i].y*(scale*log2e));
++            q[2*i + 1] = make_half2(tmp[i].z*(scale*log2e), tmp[i].w*(scale*log2e));
++            // else the compiler keeps tmp in registers until q is used
++            asm volatile("" :: "v"(__builtin_bit_cast(int, q[2*i + 0])), "v"(__builtin_bit_cast(int, q[2*i + 1])));
++        }
++    }
++
++    K += blockIdx.x*nb12;
++    V += blockIdx.x*nb22;
++    const int4 * mask_col = (const int4 *) (mask + token*nb31);
++
++    int   VKQ[D/2] = {0}; // half2, only changed in place with asm, otherwise the compiler needs twice the registers
++    float KQ_max = -FLT_MAX/2.0f;
++    float KQ_sum = 0.0f;
++
++    float4 * dst_col = (float4 *) (dst + int64_t(token*n_head + head)*D);
++    float KQ_max_dst = 0.0f; // KQ_max of the sums in dst
++    bool  dst_used   = false;
++    int   nbatches   = 0;    // since the last write to dst
++
++    // Loads the mask of the next batch, skips batches where it is -INFINITY for all threads of the warp.
++    int4 mask_next;
++    auto next_batch = [&](int k0) {
++        bool visible = false;
++        do {
++            k0 += nbatch_K;
++            if (k0 >= n_kv) {
++                break;
++            }
++            mask_next = mask_col[k0/nbatch_K];
++            const int mask_and = mask_next.x & mask_next.y & mask_next.z & mask_next.w;
++            visible = __builtin_amdgcn_ballot_w32((mask_and & 0xFC00FC00) != 0xFC00FC00) != 0;
++        } while (!visible);
++        return k0;
++    };
++
++    float KQ[nbatch_K] = {0.0f};
++    fattn_navi14_int4 K_k[2][4]; // the loads for the next step are always in flight
++    auto load_K = [&](const int k0, const int step) {
++#pragma unroll
++        for (int k1 = 0; k1 < 4; ++k1) {
++            K_k[step % 2][k1] = fattn_navi14_load_vector(K + (k0 + step/2*4 + k1)*nb11 + step%2*128, threadIdx.x%8*16);
++        }
++    };
++    // KQ += K @ Q for one half of a step
++    auto dot_K = [&](const int step, const int half) {
++#pragma unroll
++        for (int i = 16*half; i < 16*half + 16; ++i) {
++#pragma unroll
++            for (int k1 = 0; k1 < 4; ++k1) {
++                asm("v_dot2c_f32_f16_dpp %0, %1, %2 dpp8:[%3,%3,%3,%3,%3,%3,%3,%3]"
++                    : "+v"(KQ[step/2*4 + k1]) : "v"(K_k[step % 2][k1][i % 4]), "v"(q[step%2*32 + i]), "i"(i / 4));
++            }
++        }
++    };
++
++    int k0 = next_batch(-nbatch_K);
++    if (k0 < n_kv) {
++        load_K(k0, 0);
++#pragma unroll
++        for (int step = 0; step < nsteps_K; ++step) {
++            if (step + 1 < nsteps_K) {
++                load_K(k0, step + 1);
++            }
++            __builtin_amdgcn_sched_barrier(0);
++            dot_K(step, 0);
++            dot_K(step, 1);
++            __builtin_amdgcn_sched_barrier(0);
++        }
++    }
++
++    int prefetch = 0;
++    while (k0 < n_kv) {
++        if (nbatches++ == FATTN_NAVI14_NFLUSH) {
++            if (col < ncols) {
++                if (dst_used) {
++                    fattn_navi14_store<true>(dst_col, VKQ, __builtin_amdgcn_exp2f(KQ_max_dst - KQ_max), 1.0f);
++                } else {
++                    fattn_navi14_store<false>(dst_col, VKQ, 0.0f, 1.0f);
++                }
++            }
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                VKQ[i] = 0;
++            }
++            KQ_max_dst = KQ_max;
++            dst_used   = true;
++            nbatches   = 1;
++        }
++
++        float KQ_max_new = KQ_max;
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            const half2 m = ((const half2 *) &mask_next)[k1/2];
++            KQ[k1] += float(k1 % 2 == 0 ? m.x : m.y)*log2e;
++            KQ_max_new = fmaxf(KQ_max_new, KQ[k1] + FATTN_KQ_MAX_OFFSET*log2e);
++        }
++
++        // K of the next batch is multiplied while the rows of V are being loaded
++        const int k0_next = next_batch(k0);
++        const int k0_K    = min(k0_next, n_kv - nbatch_K); // after the last batch the result is not used
++        load_K(k0_K, 0);
++
++        // each thread loads one cache line of the next V batch, this hides most of the latency of the scalar loads
++        asm volatile("" :: "v"(prefetch));
++        prefetch = *(const int *) (V + (k0_K + threadIdx.x%nbatch_K)*nb21 + threadIdx.x/nbatch_K*64);
++
++        if (__builtin_amdgcn_ballot_w32(KQ_max_new != KQ_max) != 0) {
++            const float KQ_max_scale = __builtin_amdgcn_exp2f(KQ_max - KQ_max_new);
++            KQ_max  = KQ_max_new;
++            KQ_sum *= KQ_max_scale;
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                asm("v_pk_mul_f16 %0, %0, %1 op_sel_hi:[1,0]" : "+v"(VKQ[i]) : "v"(half(KQ_max_scale)));
++            }
++        }
++
++        half KQ_exp[nbatch_K];
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            const float val = __builtin_amdgcn_exp2f(KQ[k1] - KQ_max);
++            KQ_sum += val;
++            KQ_exp[k1] = val;
++            KQ[k1] = 0.0f;
++        }
++
++        // VKQ += V @ KQ
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            fattn_navi14_int16 V_k[nlines];
++#pragma unroll
++            for (int l = 0; l < nlines; ++l) {
++                V_k[l] = fattn_navi14_load_scalar(V + (k0 + k1)*nb21 + l*64);
++            }
++            if (k1 % 2 == 0 && k1/2 + 1 < nsteps_K) {
++                load_K(k0_K, k1/2 + 1);
++            }
++            __builtin_amdgcn_sched_barrier(0);
++            dot_K(k1/2, k1%2);
++            __builtin_amdgcn_sched_barrier(0);
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                asm("v_pk_fma_f16 %0, %1, %2, %0 op_sel_hi:[1,0,1]" : "+v"(VKQ[i]) : "s"(V_k[i/16][i%16]), "v"(KQ_exp[k1]));
++            }
++            __builtin_amdgcn_sched_barrier(0); // keeps the loads next to their use, there are only 106 scalar registers
++        }
++        k0 = k0_next;
++    }
++
++    if (col >= ncols) {
++        return;
++    }
++    const float VKQ_scale = KQ_sum == 0.0f ? 0.0f : 1.0f/KQ_sum; // the sum is 0 if the mask is -INFINITY for all KV cells
++    if (dst_used) {
++        fattn_navi14_store<true>(dst_col, VKQ, __builtin_amdgcn_exp2f(KQ_max_dst - KQ_max), VKQ_scale);
++    } else {
++        fattn_navi14_store<false>(dst_col, VKQ, 0.0f, VKQ_scale);
++    }
++#else
++    GGML_UNUSED_VARS(Q, K, V, mask, dst, scale, ncols, gqa_ratio, n_head, n_kv, nb01, nb02, nb11, nb12, nb21, nb22, nb31);
++    NO_DEVICE_CODE;
++#endif // defined(__gfx1012__)
++}
++
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * Q    = dst->src[0];
++    const ggml_tensor * K    = dst->src[1];
++    const ggml_tensor * V    = dst->src[2];
++    const ggml_tensor * mask = dst->src[3];
++
++    for (int i = 4; i < GGML_MAX_SRC; ++i) {
++        if (dst->src[i] != nullptr) {
++            return false;
++        }
++    }
++
++    const float scale         = ggml_get_op_params_f32(dst, 0);
++    const float max_bias      = ggml_get_op_params_f32(dst, 1);
++    const float logit_softcap = ggml_get_op_params_f32(dst, 2);
++    if (max_bias != 0.0f || logit_softcap != 0.0f) {
++        return false;
++    }
++
++    if (Q->type != GGML_TYPE_F32 || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16 || !mask || mask->type != GGML_TYPE_F16) {
++        return false;
++    }
++    if (Q->ne[0] != FATTN_NAVI14_D || V->ne[0] != FATTN_NAVI14_D || K->ne[3] != Q->ne[3] || mask->ne[2] != 1 ||
++            K->ne[1] % FATTN_NAVI14_NBATCH_K != 0) {
++        return false;
++    }
++    // scalar loads that cross cache lines are slow
++    if (V->nb[1] % 64 != 0 || V->nb[2] % 64 != 0 || K->nb[1] % 16 != 0 || K->nb[2] % 16 != 0 ||
++            Q->nb[1] % 16 != 0 || Q->nb[2] % 16 != 0 || mask->nb[1] % 16 != 0) {
++        return false;
++    }
++
++    const int gqa_ratio   = Q->ne[2] / K->ne[2];
++    const int ncols       = Q->ne[1] * gqa_ratio;
++    const int warp_size   = ggml_cuda_info().devices[ctx.device].warp_size;
++    const int ncols_block = FATTN_NAVI14_NWARPS*warp_size;
++
++    // each warp processes all KV cells, with too few warps the tile kernel is faster because it splits the KV cells
++    if ((ncols + warp_size - 1)/warp_size * K->ne[2] < FATTN_NAVI14_NSIMDS) {
++        return false;
++    }
++
++    const dim3 block_nums(K->ne[2], (ncols + ncols_block - 1)/ncols_block);
++    const dim3 block_dims(warp_size, FATTN_NAVI14_NWARPS);
++    for (int64_t i3 = 0; i3 < Q->ne[3]; ++i3) {
++        ggml_cuda_kernel_launch(flash_attn_navi14, ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, ctx.stream()),
++            (const char *) Q->data + i3*Q->nb[3], (const char *) K->data + i3*K->nb[3], (const char *) V->data + i3*V->nb[3],
++            (const char *) mask->data + i3 % mask->ne[3] * mask->nb[3], (float *) ((char *) dst->data + i3*dst->nb[3]),
++            scale, ncols, gqa_ratio, int(Q->ne[2]), int(K->ne[1]),
++            int64_t(Q->nb[1]), int64_t(Q->nb[2]), int64_t(K->nb[1]), int64_t(K->nb[2]), int64_t(V->nb[1]), int64_t(V->nb[2]), int64_t(mask->nb[1]));
++    }
++    return true;
++}
++
++#else // defined(GGML_USE_HIP)
++
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    GGML_UNUSED_VARS(ctx, dst);
++    return false;
++}
++
++#endif // defined(GGML_USE_HIP)
+diff --git a/ggml/src/ggml-cuda/fattn-navi14.cuh b/ggml/src/ggml-cuda/fattn-navi14.cuh
+new file mode 100644
+index 000000000..492a3282d
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-navi14.cuh
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "common.cuh"
++
++// Flash attention for RX 5500 XT and many Q columns. Returns false without any work if the tensors are not supported.
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
+index 83eb95eda..aed8a2931 100644
+--- a/ggml/src/ggml-cuda/fattn-tile.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile.cuh
+@@ -786,15 +786,19 @@ static __global__ void flash_attn_tile(
+ 
+     const int col_Q_0 = blockIdx.x * ncols1; // Index of the first Q column for this CUDA block to work on.
+ 
+-    const int sequence = blockIdx.z / (ne02/ncols2);
+-    const int head0 = blockIdx.z*ncols2 - sequence*ne02; // == blockIdx.z % (ne02/ncols2)
++    const int gqa_ratio    = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
++    const int ntiles_z_gqa = (gqa_ratio + ncols2 - 1) / ncols2;
++    const int sequence     = blockIdx.z / (ne12*ntiles_z_gqa);
++    const int tile_z       = blockIdx.z - sequence*ne12*ntiles_z_gqa;
++    const int zt_gqa       = tile_z % ntiles_z_gqa;
++    const int head0        = tile_z/ntiles_z_gqa*gqa_ratio + zt_gqa*ncols2;
++    const int c_max        = min(ncols2, gqa_ratio - zt_gqa*ncols2) - 1; // larger c are only padding
+     // For sparse attention, ne11 is the capacity of each index list, not the KV cache length.
+     const int64_t list = use_sparse ? int64_t(sequence % ne33)*gridDim.x + blockIdx.x : 0;
+     const int32_t * rows = use_sparse ? KV_max + list*ne11 :
+         use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
+     __builtin_assume(!use_kv_rows || rows != nullptr);
+     const fattn_bias_indexed head_bias = bias_indexed ? bias.for_head(int64_t(sequence)*ne01.z, head0) : bias;
+-    const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     const float2 * Q_f2 = Q + s03*sequence + s02* head0;
+     const T_K   * K_h2 = K + s13*sequence + s12*(head0 / gqa_ratio);
+     const T_V   * V_h2 = V + s23*sequence + s22*(head0 / gqa_ratio); // K and V have same shape
+@@ -850,7 +854,7 @@ static __global__ void flash_attn_tile(
+         const int jc = jc0 + (threadIdx.y / np)*cpw;
+ 
+         const int j = jc / ncols2;
+-        const int c = jc % ncols2;
++        const int c = min(jc % ncols2, c_max);
+ 
+         constexpr int cpy_ne_D = cpy_ne < DKQp/warp_size ? cpy_ne : DKQp/warp_size;
+ 
+@@ -996,7 +1000,7 @@ static __global__ void flash_attn_tile(
+ #pragma unroll
+         for (int jc0 = 0; jc0 < cpw; ++jc0) {
+             const int jc = jc0 + (threadIdx.y/np)*cpw;
+-            const float sink = sinks[head0 + jc % ncols2];
++            const float sink = sinks[head0 + min(jc % ncols2, c_max)];
+ 
+             float KQ_max_new_j = fmaxf(KQ_max[jc0], sink);
+             const float KQ_max_scale = expf(KQ_max[jc0] - KQ_max_new_j);
+@@ -1032,6 +1036,9 @@ static __global__ void flash_attn_tile(
+         if (ncols1 > 1 && col_Q_0 + j >= int(ne01.z)) {
+             return;
+         }
++        if (c > c_max) {
++            continue;
++        }
+ 
+         const float rowsum = gridDim.y == 1 ? KQ_sum[jc0] : 1.0f;
+ 
+@@ -1267,12 +1274,16 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
+     }
+ 
+     if constexpr (DKQ <= 512 && DKQ != 320 && DKQ != 192) {
+-        if (use_gqa_opt && gqa_ratio % 8 == 0) {
++        // On Navi 14 with few queries, padding columns are faster than reading K and V again for each group of Q heads.
++        const bool pad_gqa = use_gqa_opt && ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_NAVI14 &&
++            Q->ne[1] <= (gqa_ratio < 8 ? 4 : 1);
++
++        if (use_gqa_opt && (gqa_ratio % 8 == 0 || (pad_gqa && gqa_ratio > 4))) {
+             launch_fattn_tile_switch_ncols1<DKQ, DV, 8, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
+             return;
+         }
+ 
+-        if (use_gqa_opt && gqa_ratio % 4 == 0) {
++        if (use_gqa_opt && (gqa_ratio % 4 == 0 || (pad_gqa && gqa_ratio == 3))) {
+             launch_fattn_tile_switch_ncols1<DKQ, DV, 4, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
+             return;
+         }
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index f19ed6203..78ce61fa5 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -1,4 +1,5 @@
+ #include "common.cuh"
++#include "fattn-navi14.cuh"
+ #include "fattn-common.cuh"
+ #include "fattn-mma-f16.cuh"
+ #include "fattn-tile.cuh"
+@@ -921,6 +922,9 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    if (ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_NAVI14 && ggml_cuda_flash_attn_ext_navi14(ctx, dst)) {
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fbac41fdb..c761b987b 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -428,6 +428,12 @@ static ggml_cuda_device_info ggml_cuda_init() {
+                 info.devices[id].cc += prop.minor * 0x10;
+             }
+         }
++#if !defined(GGML_HIP_GFX1012)
++        // a build for gfx10-1-generic also runs on Navi 14 but has no kernels for it
++        if (info.devices[id].cc == GGML_CUDA_CC_NAVI14) {
++            info.devices[id].cc = GGML_CUDA_CC_RDNA1;
++        }
++#endif // !defined(GGML_HIP_GFX1012)
+         GGML_LOG_INFO("  Device %d: %s, %s (0x%x), VMM: %s, Wave Size: %d, VRAM: %zu MiB\n",
+                       id, prop.name, prop.gcnArchName, info.devices[id].cc & 0xffff,
+                       device_vmm ? "yes" : "no", prop.warpSize,
+@@ -3385,6 +3391,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 stream_ctx.concurrent_events.clear();
+             }
+ 
++            int mm_src1_i = 0; // node that cuda_ctx->mm_src1 was set for
+             for (int i = 0; i < cgraph->n_nodes; i++) {
+                 ggml_tensor * node = cgraph->nodes[i];
+ #ifdef USE_CUDA_GRAPH
+@@ -3436,6 +3443,21 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {
++                    // the quantized copy of src1 is valid until src1 is changed in place
++                    const ggml_tensor * src1 = node->src[1];
++                    bool keep = src1 == cuda_ctx->mm_src1;
++                    for (int j = mm_src1_i; keep && j < i; ++j) {
++                        const ggml_tensor * n = cgraph->nodes[j];
++                        keep = !n->view_src || ggml_cuda_is_view_or_noop(n) || n->view_src != (src1->view_src ? src1->view_src : src1);
++                    }
++                    if (!keep) {
++                        cuda_ctx->mm_src1_q8_1.reset();
++                        cuda_ctx->mm_src1 = src1;
++                        mm_src1_i = i;
++                    }
++                }
++
+                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 if (nodes_to_skip != 0) {
+@@ -3475,6 +3497,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     try_launch_concurrent_event(node);
+                }
+             }
++
++            cuda_ctx->mm_src1_q8_1.reset();
++            cuda_ctx->mm_src1 = nullptr;
+         }
+ 
+ #ifdef USE_CUDA_GRAPH
+diff --git a/ggml/src/ggml-cuda/mmq-navi14.cu b/ggml/src/ggml-cuda/mmq-navi14.cu
+new file mode 100644
+index 000000000..138b6f24a
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmq-navi14.cu
+@@ -0,0 +1,304 @@
++#include "mmq-navi14.cuh"
++
++#include <type_traits>
++
++#if defined(GGML_USE_HIP)
++
++// A warp multiplies 32 src0 rows with J src1 columns and keeps the sums in registers.
++// The src1 values are the same for all threads of a warp, so they go into scalar registers. There is no shared memory and no barrier.
++
++static constexpr int MMQ_NAVI14_NWARPS = 4; // warps per CUDA block, they share src1 in the scalar cache
++
++// 64 values of 4 src1 columns in 5 cache lines. Scalar loads that cross cache lines are up to 3 times slower.
++struct block_mmq_navi14 {
++    int8_t qs[4][64];
++    float  ds[4][4]; // per column: the scales of the first and second 32 values, then their sums
++};
++
++static_assert(sizeof(block_mmq_navi14) == 5*64, "wrong block_mmq_navi14 size");
++
++// swap_quarters: Q6_K packs the values i and i + 64 into one byte, Q4_K the values i and i + 32.
++template <bool swap_quarters>
++static __global__ void quantize_mmq_navi14(
++        const float * __restrict__ x, block_mmq_navi14 * __restrict__ y, const int64_t stride_col_x, const int ngroups_y) {
++    const int i = blockIdx.y*blockDim.x + threadIdx.x; // each thread has 4 values
++
++    const float4 xi = ((const float4 *) (x + blockIdx.x*stride_col_x))[i];
++
++    float amax = fmaxf(fmaxf(fabsf(xi.x), fabsf(xi.y)), fmaxf(fabsf(xi.z), fabsf(xi.w)));
++    amax = warp_reduce_max<8>(amax);
++
++    const float d_inv = 127.0f / amax;
++    const float d     = 1.0f / d_inv;
++    char4 q;
++    q.x = roundf(xi.x*d_inv);
++    q.y = roundf(xi.y*d_inv);
++    q.z = roundf(xi.z*d_inv);
++    q.w = roundf(xi.w*d_inv);
++    const int sum = warp_reduce_sum<8>(int(q.x) + int(q.y) + int(q.z) + int(q.w));
++
++    int quarter = (i/8) % 4; // of 128 values
++    if (swap_quarters && (quarter == 1 || quarter == 2)) {
++        quarter = 3 - quarter;
++    }
++    const int half = quarter % 2;
++
++    block_mmq_navi14 & by = y[(i/32*2 + quarter/2)*ngroups_y + blockIdx.x/4];
++    const int j = blockIdx.x % 4;
++
++    ((char4 *) by.qs[j])[8*half + i % 8] = q;
++    if (i % 8 == 0) {
++        by.ds[j][half + 0] = d;
++        by.ds[j][half + 2] = d*sum;
++    }
++}
++
++#if defined(__gfx1012__)
++typedef int mmq_navi14_int16 __attribute__((ext_vector_type(16), aligned(4)));
++
++// ptr must be the same for all threads of the warp
++static __device__ __forceinline__ mmq_navi14_int16 mmq_navi14_load_scalar(const void * ptr) {
++    return *(const __attribute__((address_space(4))) mmq_navi14_int16 *) (uintptr_t) ptr;
++}
++
++// Q6_K blocks are only aligned to 2 bytes
++static __device__ __forceinline__ void mmq_navi14_load_int8(int * v, const void * ptr) {
++    int4 tmp[2];
++    __builtin_memcpy(&tmp[0], (const char *) ptr +  0, sizeof(int4));
++    __builtin_memcpy(&tmp[1], (const char *) ptr + 16, sizeof(int4));
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        v[4*i + 0] = tmp[i].x;
++        v[4*i + 1] = tmp[i].y;
++        v[4*i + 2] = tmp[i].z;
++        v[4*i + 3] = tmp[i].w;
++    }
++}
++
++// dot product of 4*n values, y0 is the first int of y
++template <int n>
++static __device__ __forceinline__ int mmq_navi14_dot(const int * x, const mmq_navi14_int16 & y, const int y0) {
++    int sum;
++    asm("v_dot4_i32_i8 %0, %1, %2, 0" : "=v"(sum) : "s"(y[y0]), "v"(x[0])); // the builtin needs an extra instruction for the 0
++#pragma unroll
++    for (int i = 1; i < n; ++i) {
++        sum = ggml_cuda_dp4a(y[y0 + i], x[i], sum);
++    }
++    return sum;
++}
++
++#endif // defined(__gfx1012__)
++
++template <ggml_type type, int J>
++__launch_bounds__(MMQ_NAVI14_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void mul_mat_q_navi14(
++        const char * __restrict__ x, const block_mmq_navi14 * __restrict__ y, float * __restrict__ dst, const int nblocks_x, const int nrows_x,
++        const int ncols_dst, const int ngroups_y, const int64_t stride_row_x, const int64_t stride_col_dst) {
++#if defined(__gfx1012__)
++    typedef std::conditional_t<type == GGML_TYPE_Q4_K, block_q4_K, block_q6_K> block_x;
++
++    const int i = (blockIdx.y*MMQ_NAVI14_NWARPS + threadIdx.y)*ggml_cuda_get_physical_warp_size() + threadIdx.x;
++
++    const block_x * bx = (const block_x *) (x + min(i, nrows_x - 1)*stride_row_x);
++
++    float sum[J] = {0.0f};
++    int prefetch = 0;
++
++    for (int ib = 0; ib < nblocks_x; ++ib, ++bx) {
++        uint4 head; // Q4_K: scale, min and the packed 6 bit scales and mins
++        float d;
++        float dmin = 0.0f;
++        if constexpr (type == GGML_TYPE_Q4_K) {
++            head = *(const uint4 *) bx;
++            const float2 dm = __half22float2(bx->dm);
++            d    =  dm.x;
++            dmin = -dm.y;
++        } else {
++            d = 0.25f*__half2float(bx->d); // the weights are multiplied by 4 below
++        }
++
++#pragma unroll 1
++        for (int k = 0; k < 4; ++k) { // 64 values
++            int x0[8]; // first 32 values
++            int x1[8]; // second 32 values
++
++            float d0 = 0.0f, d1 = 0.0f, m0 = 0.0f, m1 = 0.0f; // Q4_K scales and mins
++            int   s[4] = {0, 0, 0, 0};                        // Q6_K scales, one per 16 values
++
++            if constexpr (type == GGML_TYPE_Q4_K) {
++                int ql[8];
++                mmq_navi14_load_int8(ql, bx->qs + 32*k);
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    x0[l] =  ql[l]       & 0x0F0F0F0F;
++                    x1[l] = (ql[l] >> 4) & 0x0F0F0F0F;
++                }
++
++                const uint32_t h0 = head.y >> (16*(k % 2));
++                const uint32_t h1 = head.z >> (16*(k % 2));
++                const uint32_t h2 = head.w >> (16*(k % 2));
++                const uint32_t s6 = k < 2 ? h0 & 0x3F3F : ( h2       & 0x0F0F) | ((h0 & 0xC0C0) >> 2);
++                const uint32_t m6 = k < 2 ? h1 & 0x3F3F : ((h2 >> 4) & 0x0F0F) | ((h1 & 0xC0C0) >> 2);
++                d0 = d*(s6 & 0xFF);
++                d1 = d*((s6 >> 8) & 0xFF);
++                m0 = dmin*(m6 & 0xFF);
++                m1 = dmin*((m6 >> 8) & 0xFF);
++            } else {
++                int ql[8];
++                int qh[8];
++                mmq_navi14_load_int8(ql, bx->ql + 32*k);
++                mmq_navi14_load_int8(qh, bx->qh + 32*(k/2));
++                const int kq = 2*(k % 2);
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    // 4*(q - 32) is a simple xor, q - 32 needs more instructions
++                    x0[l] = ((ql[l] << 2) & 0x3C3C3C3C) ^ ((qh[l] << (6 - kq)) & 0xC0C0C0C0) ^ 0x80808080;
++                    x1[l] = ((ql[l] >> 2) & 0x3C3C3C3C) ^ ((qh[l] << (2 - kq)) & 0xC0C0C0C0) ^ 0x80808080;
++                }
++
++                const int8_t * scales = bx->scales + 8*(k/2) + kq;
++                s[0] = scales[0];
++                s[1] = scales[1];
++                s[2] = scales[4];
++                s[3] = scales[5];
++            }
++
++            const block_mmq_navi14 * by = y + (4*ib + k)*ngroups_y + blockIdx.x*(J/4);
++
++            // each thread loads one cache line of the next 64 values, this hides most of the latency of the scalar loads
++            asm volatile("" :: "v"(prefetch));
++            const block_mmq_navi14 * by_next = 4*ib + k + 1 < 4*nblocks_x ? by + ngroups_y : by;
++            const int line = min(threadIdx.y*ggml_cuda_get_physical_warp_size() + threadIdx.x, J/4*5 - 1);
++            prefetch = *(const int *) ((const char *) by_next + 64*line);
++
++#pragma unroll
++            for (int jg = 0; jg < J/4; ++jg) {
++                mmq_navi14_int16 yq[4];
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    yq[j] = mmq_navi14_load_scalar(by[jg].qs[j]);
++                }
++                const mmq_navi14_int16 yds = mmq_navi14_load_scalar(by[jg].ds);
++
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const float yd0 = __int_as_float(yds[4*j + 0]);
++                    const float yd1 = __int_as_float(yds[4*j + 1]);
++
++                    if constexpr (type == GGML_TYPE_Q4_K) {
++                        sum[4*jg + j] += yd0*(d0*mmq_navi14_dot<8>(x0, yq[j], 0));
++                        sum[4*jg + j] += yd1*(d1*mmq_navi14_dot<8>(x1, yq[j], 8));
++                        sum[4*jg + j] += __int_as_float(yds[4*j + 2])*m0;
++                        sum[4*jg + j] += __int_as_float(yds[4*j + 3])*m1;
++                    } else {
++                        const int t0 = __mul24(mmq_navi14_dot<4>(x0, yq[j], 0), s[0]) + __mul24(mmq_navi14_dot<4>(x0 + 4, yq[j],  4), s[1]);
++                        const int t1 = __mul24(mmq_navi14_dot<4>(x1, yq[j], 8), s[2]) + __mul24(mmq_navi14_dot<4>(x1 + 4, yq[j], 12), s[3]);
++                        // sum += t*d, without the asm the compiler vectorizes the sums of neighboring columns and runs out of registers
++                        const float t = yd0*t0 + yd1*t1;
++                        asm("v_fmac_f32 %0, %1, %2" : "+v"(sum[4*jg + j]) : "v"(t), "v"(d));
++                    }
++                }
++                __builtin_amdgcn_sched_barrier(0); // keeps the loads next to their use, there are only 106 scalar registers
++            }
++        }
++    }
++
++    if (i >= nrows_x) {
++        return;
++    }
++
++    dst += i;
++#pragma unroll
++    for (int j = 0; j < J; ++j) {
++        const int col = blockIdx.x*J + j;
++        if (col < ncols_dst) {
++            dst[col*stride_col_dst] = sum[j];
++        }
++    }
++#else
++    GGML_UNUSED_VARS(x, y, dst, nblocks_x, nrows_x, ncols_dst, ngroups_y, stride_row_x, stride_col_dst);
++    NO_DEVICE_CODE;
++#endif // defined(__gfx1012__)
++}
++
++// Number of src1 columns per tile, tuned on RX 5500 XT. Small tiles give more waves, large tiles read the weights less often.
++static int mmq_navi14_get_J(const ggml_tensor * src0, const int64_t ncols, const int64_t nrows_block) {
++    const bool    is_q6_k   = src0->type == GGML_TYPE_Q6_K;
++    const int64_t nblocks32 = (src0->ne[1] + nrows_block - 1)/nrows_block * (ncols/32); // CUDA blocks for J = 32
++
++    if (nblocks32 >= 70 && (is_q6_k || src0->nb[1] > 8192)) {
++        return 64;
++    }
++    return nblocks32 >= (is_q6_k ? 28 : 64) ? 32 : 16;
++}
++
++template <ggml_type type>
++static void mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const int     warp_size      = ggml_cuda_info().devices[ctx.device].warp_size;
++    const int     nblocks_x      = src0->ne[0]/QK_K;
++    const int     nrows          = src0->ne[1];
++    const int     nrows_block    = MMQ_NAVI14_NWARPS*warp_size;
++    const int     ncols          = src1->ne[1];
++    const int64_t stride_col_dst = dst->nb[1]/sizeof(float);
++    cudaStream_t  stream         = ctx.stream();
++
++    // tiles with J columns, then one smaller tile if the other columns fit into it
++    const int J = mmq_navi14_get_J(src0, ncols, nrows_block);
++    int ncols_rest = ncols % J;
++    int J_rest     = 16;
++    while (J_rest < ncols_rest) {
++        J_rest *= 2;
++    }
++    if (J_rest == J) {
++        ncols_rest = 0;
++    }
++    const int ncols_full = ncols - ncols_rest;
++
++    const int ngroups_y = (GGML_PAD(ncols_full, J) + J_rest)/4;
++    ggml_cuda_pool_alloc<block_mmq_navi14> y(ctx.pool(), size_t(4)*nblocks_x*ngroups_y);
++
++    ggml_cuda_kernel_launch(quantize_mmq_navi14<type == GGML_TYPE_Q6_K>, ggml_cuda_kernel_launch_params(dim3(ncols, nblocks_x), dim3(QK_K/4), 0, stream),
++        (const float *) src1->data, y.get(), int64_t(src1->nb[1]/sizeof(float)), ngroups_y);
++
++    auto launch = [&](const int J, const int col0, const int ncols_dst) {
++        const auto kernel = J == 16 ? mul_mat_q_navi14<type, 16> : J == 32 ? mul_mat_q_navi14<type, 32> : mul_mat_q_navi14<type, 64>;
++        const dim3 block_nums((ncols_dst + J - 1)/J, (nrows + nrows_block - 1)/nrows_block);
++        const dim3 block_dims(warp_size, MMQ_NAVI14_NWARPS);
++        ggml_cuda_kernel_launch(kernel, ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream),
++            (const char *) src0->data, y.get() + col0/4, (float *) dst->data + col0*stride_col_dst,
++            nblocks_x, nrows, ncols_dst, ngroups_y, int64_t(src0->nb[1]), stride_col_dst);
++    };
++
++    if (ncols_full > 0) {
++        launch(J, 0, ncols_full);
++    }
++    if (ncols_rest > 0) {
++        launch(J_rest, ncols_full, ncols_rest);
++    }
++}
++
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    // the few waves of smaller batches wait for memory most of the time
++    if (src1->ne[1] < 32 || src1->type != GGML_TYPE_F32 || !ggml_is_matrix(src0) || !ggml_is_matrix(src1)) {
++        return false;
++    }
++    switch (src0->type) {
++        case GGML_TYPE_Q4_K:
++            mul_mat_q_navi14<GGML_TYPE_Q4_K>(ctx, src0, src1, dst);
++            return true;
++        case GGML_TYPE_Q6_K:
++            mul_mat_q_navi14<GGML_TYPE_Q6_K>(ctx, src0, src1, dst);
++            return true;
++        default:
++            return false;
++    }
++}
++
++#else // defined(GGML_USE_HIP)
++
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    GGML_UNUSED_VARS(ctx, src0, src1, dst);
++    return false;
++}
++
++#endif // defined(GGML_USE_HIP)
+diff --git a/ggml/src/ggml-cuda/mmq-navi14.cuh b/ggml/src/ggml-cuda/mmq-navi14.cuh
+new file mode 100644
+index 000000000..3e8c993d2
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmq-navi14.cuh
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "common.cuh"
++
++// MMQ for RX 5500 XT. Returns false without any work if the tensors are not supported.
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index e58c2fc77..bd9b194db 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -1,5 +1,6 @@
+ #include "common.cuh"
+ #include "mmq.cuh"
++#include "mmq-navi14.cuh"
+ #include "quantize.cuh"
+ #include "mmid.cuh"
+ 
+@@ -174,6 +175,10 @@ void ggml_cuda_mul_mat_q(
+     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
+ 
++    if (!ids && !fusion && ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_NAVI14 && ggml_cuda_mul_mat_q_navi14(ctx, src0, src1, dst)) {
++        return;
++    }
++
+     // Fused gate/up/GLU: src0 is the up weight, dst the GLU output.
+     // Fused scale (no gate): dst is the MUL_MAT whose attached weight scale is applied.
+     const ggml_tensor * gate = fusion ? fusion->gate : nullptr;
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index 3bf2defde..835d02448 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -230,6 +230,17 @@ struct ggml_cuda_mmq_config {
+ 
+ #undef CASE
+ 
++// tuned on RX 5500 XT with Q4_K_M models, the other types use the RDNA2 values
++static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_navi14(ggml_type type, int J, bool fallback) {
++    ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
++    if (config.type == GGML_TYPE_Q4_K || config.type == GGML_TYPE_Q6_K) {
++        config.nthreads  = 128;
++        config.occupancy = 4;
++        config.I         = 64;
++    }
++    return config;
++}
++
+ static __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+     if (GGML_CUDA_CC_IS_AMD(cc)) {
+         if (GGML_CUDA_CC_IS_GCN(cc)) {
+@@ -250,6 +261,9 @@ static __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(const ggml_type ty
+         if (GGML_CUDA_CC_IS_RDNA3(cc)) {  // covers RDNA 3.0
+             return ggml_cuda_mmq_get_config_rdna3(type, J, fallback);
+         }
++        if (cc == GGML_CUDA_CC_NAVI14) {
++            return ggml_cuda_mmq_get_config_navi14(type, J, fallback);
++        }
+         return ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
+     }
+     if (blackwell_mma_available(cc)) {
+@@ -282,6 +296,8 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
+     return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback);
+ #elif defined(RDNA3)
+     return ggml_cuda_mmq_get_config_rdna3(type, J, fallback);
++#elif defined(__gfx1012__) && defined(GGML_HIP_GFX1012)
++    return ggml_cuda_mmq_get_config_navi14(type, J, fallback);
+ #else
+     return ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
+ #endif // CDNA
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 5a4a6108b..4ed160a02 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1125,6 +1125,125 @@ static __global__ void mul_mat_vec_q_moe(
+     }
+ }
+ 
++#if defined(GGML_USE_HIP)
++#define MMVQ_WALK_MAX_RESULTS 512
++
++// Each warp walks over many rows and writes all of its results at the end.
++// On Navi 14 even a few dst writes between the weight reads cost up to 20 % of the memory bandwidth.
++template <ggml_type type, bool has_fusion>
++__launch_bounds__(ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void mul_mat_vec_q_walk(
++        const void * vx_ptr, const void * vy_ptr, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
++        const uint32_t ncols_x, const uint32_t nrows_x, const uint3 nchannels_y, const uint32_t stride_row_x,
++        const uint3 channel_ratio, const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
++        const uint3 sample_ratio, const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst) {
++    const void * GGML_CUDA_RESTRICT vx  = vx_ptr;
++    const void * GGML_CUDA_RESTRICT vy  = vy_ptr;
++    float      * GGML_CUDA_RESTRICT dst = dst_ptr;
++
++    constexpr int qk              = ggml_cuda_type_traits<type>::qk;
++    constexpr int qi              = ggml_cuda_type_traits<type>::qi;
++    constexpr int vdr             = get_vdr_mmvq(type);
++    constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
++    constexpr int blocks_per_iter = vdr * warp_size / qi;
++
++    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
++
++    const int blocks_per_row_x = ncols_x / qk;
++    const int kqs              = vdr * (threadIdx.x % (qi/vdr));
++
++    const uint32_t channel_dst  = blockIdx.y;
++    const uint32_t channel_x    = ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
++    const uint32_t channel_y    = ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
++    const uint32_t channel_bias = ids ? channel_x : channel_dst;
++    const uint32_t sample_dst   = blockIdx.z;
++    const uint32_t sample_x     = fastdiv(sample_dst, sample_ratio);
++
++    const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_dst*stride_sample_y + channel_y*stride_channel_y;
++
++    const void  * vgate     = has_fusion ? fusion.gate : nullptr;
++    const float * x_bias    = has_fusion ? (const float *) fusion.x_bias : nullptr;
++    const float * gate_bias = has_fusion && vgate ? (const float *) fusion.gate_bias : nullptr;
++
++    dst += sample_dst*stride_sample_dst + channel_dst*stride_channel_dst;
++    if (x_bias) {
++        x_bias += sample_dst*stride_sample_dst + channel_bias*stride_channel_dst;
++    }
++    if (gate_bias) {
++        gate_bias += sample_dst*stride_sample_dst + channel_bias*stride_channel_dst;
++    }
++
++    __shared__ float results[MMVQ_WALK_MAX_RESULTS];
++    uint32_t nresults  = 0;
++    uint32_t row_first = blockIdx.x; // row of results[0]
++
++    for (uint32_t row = blockIdx.x; row < nrows_x; row += gridDim.x) {
++        const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row*stride_row_x;
++
++        float sum      = 0.0f;
++        float sum_gate = 0.0f;
++        for (int kbx = threadIdx.x / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
++            const block_q8_1 * y_kbx = y + kbx * (qk/QK8_1);
++            sum += vec_dot_q_cuda(vx, y_kbx, kbx_offset + kbx, kqs);
++            if constexpr (has_fusion) {
++                if (vgate) {
++                    sum_gate += vec_dot_q_cuda(vgate, y_kbx, kbx_offset + kbx, kqs);
++                }
++            }
++        }
++
++        sum = warp_reduce_sum<warp_size, true>(sum);
++        if constexpr (has_fusion) {
++            if (vgate) {
++                sum_gate = warp_reduce_sum<warp_size, true>(sum_gate);
++            }
++        }
++
++        if (threadIdx.x == 0) {
++            if constexpr (has_fusion) {
++                if (x_bias) {
++                    sum += x_bias[row];
++                }
++                if (vgate) {
++                    if (gate_bias) {
++                        sum_gate += gate_bias[row];
++                    }
++                    switch (fusion.glu_op) {
++                        case GGML_GLU_OP_SWIGLU:
++                            sum *= ggml_cuda_op_silu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_GEGLU:
++                            sum *= ggml_cuda_op_gelu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_OAI:
++                            sum = ggml_cuda_op_swiglu_oai_single(sum_gate, sum);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_CLAMP:
++                            sum = ggml_cuda_op_swiglu_clamp_single(sum_gate, sum, fusion.glu_limit);
++                            break;
++                        default:
++                            sum *= sum_gate;
++                            break;
++                    }
++                }
++            }
++            results[nresults] = sum;
++        }
++        ++nresults;
++
++        if (nresults == MMVQ_WALK_MAX_RESULTS || row + gridDim.x >= nrows_x) {
++            __syncthreads();
++            for (uint32_t i = threadIdx.x; i < nresults; i += warp_size) {
++                dst[row_first + i*gridDim.x] = results[i];
++            }
++            __syncthreads();
++            nresults  = 0;
++            row_first = row + gridDim.x;
++        }
++    }
++}
++#endif // defined(GGML_USE_HIP)
++
+ template<ggml_type type>
+ static std::pair<dim3, dim3> calc_launch_params(
+         const int ncols_dst, const int nrows_x, const int nchannels_dst, const int nsamples_or_ntokens,
+@@ -1307,6 +1426,29 @@ static void mul_mat_vec_q_switch_ncols_dst(
+             // static, else MSVC lambda capture breaks the constexpr uses below
+             static constexpr int c_ncols_dst = 1;
+ 
++#if defined(GGML_USE_HIP)
++            // no support for shared experts and for the extra scales of NVFP4
++            if (cc == GGML_CUDA_CC_NAVI14 && type != GGML_TYPE_NVFP4 && fusion.shared_up == nullptr) {
++                // tuned on RX 5500 XT, nsm counts WGPs
++                const int nwarps_total = 36 * ggml_cuda_info().devices[device].nsm;
++                const int nwarps_x     = std::min(nrows_x, std::max(1, nwarps_total / (nchannels_dst*nsamples_dst)));
++                const ggml_cuda_kernel_launch_params launch_params(dim3(nwarps_x, nchannels_dst, nsamples_dst), dim3(warp_size), 0, stream);
++
++                const auto launch = [&](auto has_fusion_tag) {
++                    ggml_cuda_kernel_launch(mul_mat_vec_q_walk<type, decltype(has_fusion_tag)::value>, launch_params,
++                        vx, vy, ids, fusion, dst, ncols_x, nrows_x, nchannels_y_fd, stride_row_x,
++                        channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
++                        sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst);
++                };
++                if (fusion.gate != nullptr || fusion.x_bias != nullptr) {
++                    launch(std::true_type{});
++                } else {
++                    launch(std::false_type{});
++                }
++                return;
++            }
++#endif // defined(GGML_USE_HIP)
++
+             // Tag types keep the flags compile-time, so __launch_bounds__ matches what is launched.
+             const auto launch = [&](auto small_k_tag, auto halve_iters_tag) {
+                 constexpr bool c_small_k = decltype(small_k_tag)::value;
+@@ -1642,12 +1784,22 @@ void ggml_cuda_mul_mat_vec_q(
+     }
+ 
+     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+-    ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
+-    {
++    const bool share_src1 = src1 == ctx.mm_src1 && ctx.curr_stream_no == 0; // the other streams are not synchronized
++    ggml_cuda_pool_alloc<char> src1_q8_1_tmp(ctx.pool());
++    char * src1_q8_1 = share_src1 && ctx.mm_src1_q8_1 ? ctx.mm_src1_q8_1->get() : nullptr;
++    if (!src1_q8_1) {
++        const size_t size = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
++        if (share_src1) {
++            ctx.mm_src1_q8_1 = std::make_unique<ggml_cuda_pool_alloc<char>>(ctx.pool(), size);
++            src1_q8_1 = ctx.mm_src1_q8_1->get();
++        } else {
++            src1_q8_1 = src1_q8_1_tmp.alloc(size);
++        }
++
+         const int64_t s11 = src1->nb[1] / ts_src1;
+         const int64_t s12 = src1->nb[2] / ts_src1;
+         const int64_t s13 = src1->nb[3] / ts_src1;
+-        quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8_1.get(), ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
++        quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8_1, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+     }
+ 
+     const int64_t s01 = src0->nb[1] / ts_src0;
+@@ -1673,7 +1825,7 @@ void ggml_cuda_mul_mat_vec_q(
+     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+ 
+     mul_mat_vec_q_switch_type(
+-        src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
++        src0->data, src0->type, src1_q8_1, ids_d, fusion_local, dst_d, ne00,
+         ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
+         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+         ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
+diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
+index d5ff93b91..9fc63956f 100644
+--- a/ggml/src/ggml-cuda/vecdotq.cuh
++++ b/ggml/src/ggml-cuda/vecdotq.cuh
+@@ -502,7 +502,11 @@ static __device__ __forceinline__ float vec_dot_q3_K_q8_1_impl_mmq(
+     return d3*d8 * sumi;
+ }
+ 
++#if defined(__gfx1012__)
++#define VDR_Q4_K_Q8_1_MMVQ 4
++#else
+ #define VDR_Q4_K_Q8_1_MMVQ 2
++#endif // defined(__gfx1012__)
+ #define VDR_Q4_K_Q8_1_MMQ  8
+ 
+ // contiguous v/x values
+@@ -621,7 +625,11 @@ static __device__ __forceinline__ float vec_dot_q5_K_q8_1_impl_mmq(
+     return dm4f.x*sumf_d - dm4f.y*sumf_m;
+ }
+ 
++#if defined(__gfx1012__)
++#define VDR_Q6_K_Q8_1_MMVQ 4
++#else
+ #define VDR_Q6_K_Q8_1_MMVQ 2
++#endif // defined(__gfx1012__)
+ #define VDR_Q6_K_Q8_1_MMQ  8
+ 
+ // contiguous v/x values
+@@ -975,6 +983,41 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
+ 
+     const block_q4_K * bq4_K = (const block_q4_K *) vbq + kbx;
+ 
++#if defined(__gfx1012__)
++    // ALU-bound with smaller loads: each thread takes one 16 byte half of 2 sub-blocks and applies the min of one of them
++    const int j    = iqs / 8;
++    const int half = (iqs / 4) % 2;
++
++    const block_q8_1 * bq8 = bq8_1 + 2*j;
++    const int        * v   = (const int *) bq4_K->qs + iqs;
++    const int        * u0  = (const int *) bq8[0].qs + 4*half;
++    const int        * u1  = (const int *) bq8[1].qs + 4*half;
++
++    int sumi0 = 0;
++    int sumi1 = 0;
++#pragma unroll
++    for (int i = 0; i < VDR_Q4_K_Q8_1_MMVQ; ++i) {
++        sumi0 = ggml_cuda_dp4a( v[i]       & 0x0F0F0F0F, u0[i], sumi0);
++        sumi1 = ggml_cuda_dp4a((v[i] >> 4) & 0x0F0F0F0F, u1[i], sumi1);
++    }
++
++    const uint32_t * scales = (const uint32_t *) bq4_K->scales;
++    const uint32_t s0 = scales[0] >> (16*(j % 2));
++    const uint32_t s1 = scales[1] >> (16*(j % 2));
++    const uint32_t s2 = scales[2] >> (16*(j % 2));
++
++    // branchless, a branch here splits the loads in 2 dependent groups
++    const uint32_t hi = -(uint32_t) (j >= 2);
++    const uint32_t sc = (s0 & 0x3F3F & ~hi) | ((( s2       & 0x0F0F) | ((s0 & 0xC0C0) >> 2)) & hi);
++    const uint32_t m  = (s1 & 0x3F3F & ~hi) | ((((s2 >> 4) & 0x0F0F) | ((s1 & 0xC0C0) >> 2)) & hi);
++
++    const float2 dm    = __half22float2(bq4_K->dm);
++    const float  sumf0 = __low2float(bq8[0].ds) * ((float) (sc & 0xFF)        * sumi0);
++    const float  sumf1 = __low2float(bq8[1].ds) * ((float) ((sc >> 8) & 0xFF) * sumi1);
++    const float  sumfm = __high2float(half ? bq8[1].ds : bq8[0].ds) * ((m >> (8*half)) & 0xFF);
++
++    return dm.x*(sumf0 + sumf1) - dm.y*sumfm;
++#else
+     int    v[2];
+     int    u[2*QR4_K];
+     float d8[QR4_K];
+@@ -1018,6 +1061,7 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
+     }
+ 
+     return vec_dot_q4_K_q8_1_impl_vmmq(v, u, sc, m, bq4_K->dm, d8);
++#endif // defined(__gfx1012__)
+ }
+ 
+ static __device__ __forceinline__ float vec_dot_q5_K_q8_1(
+@@ -1076,6 +1120,35 @@ static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
+ 
+     const block_q6_K * bq6_K = (const block_q6_K *) vbq + kbx;
+ 
++#if defined(__gfx1012__)
++    // ALU-bound with smaller loads: each thread takes 16 bytes of ql, each nibble of them is one sub-block with its own scale
++    const int half = iqs / 16;
++    const int sub  = (iqs / 8) % 2;
++    const int part = (iqs / 4) % 2;
++
++    const block_q8_1 * bq8 = bq8_1 + 4*half + sub;
++    const int        * u0  = (const int *) bq8[0].qs + 4*part;
++    const int        * u1  = (const int *) bq8[2].qs + 4*part;
++
++    int sumi0 = 0;
++    int sumi1 = 0;
++#pragma unroll
++    for (int i = 0; i < VDR_Q6_K_Q8_1_MMVQ; ++i) {
++        const int vl = get_int_b2(bq6_K->ql, iqs + i);
++        const int vh = get_int_b2(bq6_K->qh, 8*half + 4*part + i) >> (2*sub);
++
++        sumi0 = ggml_cuda_dp4a((vl & 0x0F0F0F0F) | ((vh << 4) & 0x30303030), u0[i], sumi0);
++        sumi0 = ggml_cuda_dp4a(0xE0E0E0E0, u0[i], sumi0);
++        sumi1 = ggml_cuda_dp4a(((vl >> 4) & 0x0F0F0F0F) | (vh & 0x30303030), u1[i], sumi1);
++        sumi1 = ggml_cuda_dp4a(0xE0E0E0E0, u1[i], sumi1);
++    }
++
++    const int8_t * scales = bq6_K->scales + 8*half + 2*sub + part;
++    const float    sumf0  = __low2float(bq8[0].ds) * ((float) scales[0] * sumi0);
++    const float    sumf1  = __low2float(bq8[2].ds) * ((float) scales[4] * sumi1);
++
++    return __half2float(bq6_K->d) * (sumf0 + sumf1);
++#else
+     const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/4);
+     const int scale_offset = (QI6_K/4) * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/8);
+     const int vh_shift = 2 * ((iqs % (QI6_K/2)) / (QI6_K/4));
+@@ -1103,6 +1176,7 @@ static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
+     }
+ 
+     return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, bq6_K->d, d8);
++#endif // defined(__gfx1012__)
+ }
+ 
+ #define VDR_IQ2_XXS_Q8_1_MMVQ 2
+diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
+index 7d9b71d1c..a5d5166a8 100644
+--- a/ggml/src/ggml-hip/CMakeLists.txt
++++ b/ggml/src/ggml-hip/CMakeLists.txt
+@@ -66,6 +66,9 @@ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ file(GLOB   SRCS "../ggml-cuda/template-instances/mmf*.cu")
+ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ 
++# by default the compiler puts dependent dot products next to each other
++set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda/mmq-navi14.cu PROPERTIES COMPILE_OPTIONS "-mllvm;-amdgpu-sched-strategy=max-ilp")
++
+ ggml_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda SRCS)
+ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ 
+@@ -81,6 +84,10 @@ endif()
+ 
+ add_compile_definitions(GGML_USE_HIP)
+ 
++if ("${CMAKE_HIP_ARCHITECTURES};${GPU_TARGETS};${AMDGPU_TARGETS}" MATCHES "gfx1012")
++    add_compile_definitions(GGML_HIP_GFX1012)
++endif()
++
+ if (GGML_CUDA_FORCE_MMQ)
+     add_compile_definitions(GGML_CUDA_FORCE_MMQ)
+ endif()

@@ -1,0 +1,74 @@
+
+===== matmul
+OK    matmul fp32 NN, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 NT, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 TN, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 TT, worst (4096, 64, 512)                    err=3.3e-07 limit=1e-06
+OK    matmul fp16 NN, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 NT, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 TN, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 TT, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul bf16 NN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 NT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+
+===== exact
+OK    exact fp32 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+
+===== blas
+OK    fp32 addmm beta=0.5 alpha=2                                err=7.0e-07 limit=1e-06
+OK    fp32 bmm 8x65x129x33                                       err=4.1e-07 limit=1e-06
+OK    fp32 bmm 512x64x32x64                                      err=2.5e-07 limit=1e-06
+OK    fp32 bmm outer product K=1                              err=3.0e-08 limit=1e-06
+OK    fp32 baddbmm                                               err=3.5e-07 limit=1e-06
+OK    fp32 mv                                                    err=8.8e-08 limit=1e-06
+OK    fp32 mv T                                                  err=1.5e-07 limit=1e-06
+OK    fp32 dot                                                   err=3.4e-07 limit=1e-06
+OK    fp32 ger                                                   err=3.0e-08 limit=1e-06
+OK    fp16 addmm beta=0.5 alpha=2                                err=4.5e-04 limit=8e-03
+OK    fp16 bmm 8x65x129x33                                       err=2.6e-04 limit=8e-03
+OK    fp16 bmm 512x64x32x64                                      err=3.4e-04 limit=8e-03
+OK    fp16 bmm outer product K=1                              err=2.4e-04 limit=8e-03
+OK    fp16 baddbmm                                               err=2.7e-04 limit=8e-03
+OK    fp16 mv                                                    err=3.9e-04 limit=8e-03
+OK    fp16 mv T                                                  err=3.0e-04 limit=8e-03
+OK    fp16 dot                                                   err=2.4e-04 limit=8e-03
+OK    fp16 ger                                                   err=2.4e-04 limit=8e-03
+OK    bf16 addmm beta=0.5 alpha=2                                err=3.1e-03 limit=6e-02
+OK    bf16 bmm 8x65x129x33                                       err=2.1e-03 limit=6e-02
+OK    bf16 bmm 512x64x32x64                                      err=3.1e-03 limit=6e-02
+OK    bf16 bmm outer product K=1                              err=2.0e-03 limit=6e-02
+OK    bf16 baddbmm                                               err=2.1e-03 limit=6e-02
+OK    bf16 mv                                                    err=3.4e-03 limit=6e-02
+OK    bf16 mv T                                                  err=2.7e-03 limit=6e-02
+OK    bf16 dot                                                   err=9.9e-04 limit=6e-02
+OK    bf16 ger                                                   err=2.0e-03 limit=6e-02
+
+===== fuzz_matmul
+OK    fuzz fp32 NN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp32 NT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp32 TN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp32 TT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp16 NN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp16 NT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp16 TN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz fp16 TT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz bf16 NN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz bf16 NT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz bf16 TN, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+OK    fuzz bf16 TT, wrong shapes of 400 []                   err=0.0e+00 limit=0e+00
+
+FAILED GROUPS: none
+[gpu.sh] exit=0 | kernel: no new messages

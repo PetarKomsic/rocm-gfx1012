@@ -1,0 +1,407 @@
+
+===== conv
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+OK    fp32 conv2d k1 s1 dil1 grp1: output                         err=2.8e-07 limit=2e-05
+OK    fp32 conv2d k1 s1 dil1 grp1: grad x                        err=3.0e-07 limit=2e-05
+OK    fp32 conv2d k1 s1 dil1 grp1: grad w                        err=1.4e-06 limit=2e-05
+OK    fp32 conv2d k1 s1 dil1 grp1: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp1: output                         err=3.0e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp1: grad x                        err=3.7e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp1: grad w                        err=1.3e-06 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp1: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s2 dil1 grp1: output                         err=6.6e-07 limit=2e-05
+OK    fp32 conv2d k3 s2 dil1 grp1: grad x                        err=4.7e-07 limit=2e-05
+OK    fp32 conv2d k3 s2 dil1 grp1: grad w                        err=6.8e-07 limit=2e-05
+OK    fp32 conv2d k3 s2 dil1 grp1: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k5 s1 dil1 grp1: output                         err=4.5e-07 limit=2e-05
+OK    fp32 conv2d k5 s1 dil1 grp1: grad x                        err=7.4e-07 limit=2e-05
+OK    fp32 conv2d k5 s1 dil1 grp1: grad w                        err=7.3e-07 limit=2e-05
+OK    fp32 conv2d k5 s1 dil1 grp1: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k7 s2 dil1 grp1: output                         err=1.3e-06 limit=2e-05
+OK    fp32 conv2d k7 s2 dil1 grp1: grad x                        err=8.1e-07 limit=2e-05
+OK    fp32 conv2d k7 s2 dil1 grp1: grad w                        err=7.3e-07 limit=2e-05
+OK    fp32 conv2d k7 s2 dil1 grp1: grad b                        err=1.3e-07 limit=2e-05
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 3612672, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 3612672, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 3612672, provided ptr: 0 size: 0
+OK    fp32 conv2d k3 s1 dil2 grp1: output                         err=7.6e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil2 grp1: grad x                        err=1.0e-06 limit=2e-05
+OK    fp32 conv2d k3 s1 dil2 grp1: grad w                        err=4.1e-06 limit=2e-05
+OK    fp32 conv2d k3 s1 dil2 grp1: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp32: output                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp32: grad x                       err=1.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp32: grad w                       err=3.3e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp32: grad b                       err=2.0e-07 limit=2e-05
+OK    fp32 conv2d k7 s1 dil1 grp32: output                        err=2.4e-07 limit=2e-05
+OK    fp32 conv2d k7 s1 dil1 grp32: grad x                       err=2.5e-07 limit=2e-05
+OK    fp32 conv2d k7 s1 dil1 grp32: grad w                       err=1.2e-06 limit=2e-05
+OK    fp32 conv2d k7 s1 dil1 grp32: grad b                       err=2.0e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp4: output                         err=1.8e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp4: grad x                        err=1.8e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp4: grad w                        err=4.8e-07 limit=2e-05
+OK    fp32 conv2d k3 s1 dil1 grp4: grad b                        err=1.3e-07 limit=2e-05
+OK    fp32 conv2d 3->64 k7 s2 (ResNet input): output               err=4.0e-07 limit=2e-05
+OK    fp32 conv2d 3->64 k7 s2 (ResNet input): grad x              err=1.9e-07 limit=2e-05
+OK    fp32 conv2d 3->64 k7 s2 (ResNet input): grad w              err=1.1e-06 limit=2e-05
+OK    fp32 conv2d 3->64 k7 s2 (ResNet input): grad b              err=1.9e-07 limit=2e-05
+OK    fp32 conv_transpose2d k4 s2: output                         err=2.3e-07 limit=2e-05
+OK    fp32 conv_transpose2d k4 s2: grad x                        err=3.4e-07 limit=2e-05
+OK    fp32 conv_transpose2d k4 s2: grad w                        err=7.8e-07 limit=2e-05
+OK    fp32 conv_transpose2d k4 s2: grad b                        err=9.3e-08 limit=2e-05
+OK    fp32 conv1d k5: output                                      err=3.2e-07 limit=2e-05
+OK    fp32 conv1d k5: grad x                                     err=4.3e-07 limit=2e-05
+OK    fp32 conv1d k5: grad w                                     err=8.9e-07 limit=2e-05
+OK    fp32 conv1d k5: grad b                                     err=1.2e-07 limit=2e-05
+OK    fp16 conv2d k1 s1 dil1 grp1: output                         err=5.0e-04 limit=1e-02
+OK    fp16 conv2d k1 s1 dil1 grp1: grad x                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d k1 s1 dil1 grp1: grad w                        err=5.3e-04 limit=1e-02
+OK    fp16 conv2d k1 s1 dil1 grp1: grad b                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp1: output                         err=8.5e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp1: grad x                        err=8.1e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp1: grad w                        err=7.4e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp1: grad b                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d k3 s2 dil1 grp1: output                         err=8.5e-04 limit=1e-02
+OK    fp16 conv2d k3 s2 dil1 grp1: grad x                        err=7.5e-04 limit=1e-02
+OK    fp16 conv2d k3 s2 dil1 grp1: grad w                        err=6.7e-04 limit=1e-02
+OK    fp16 conv2d k3 s2 dil1 grp1: grad b                        err=4.3e-04 limit=1e-02
+OK    fp16 conv2d k5 s1 dil1 grp1: output                         err=8.5e-04 limit=1e-02
+OK    fp16 conv2d k5 s1 dil1 grp1: grad x                        err=8.4e-04 limit=1e-02
+OK    fp16 conv2d k5 s1 dil1 grp1: grad w                        err=4.4e-04 limit=1e-02
+OK    fp16 conv2d k5 s1 dil1 grp1: grad b                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d k7 s2 dil1 grp1: output                         err=7.6e-04 limit=1e-02
+OK    fp16 conv2d k7 s2 dil1 grp1: grad x                        err=7.7e-04 limit=1e-02
+OK    fp16 conv2d k7 s2 dil1 grp1: grad w                        err=8.0e-04 limit=1e-02
+OK    fp16 conv2d k7 s2 dil1 grp1: grad b                        err=4.3e-04 limit=1e-02
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 1806336, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 1806336, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 1806336, provided ptr: 0 size: 0
+OK    fp16 conv2d k3 s1 dil2 grp1: output                         err=5.5e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil2 grp1: grad x                        err=3.7e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil2 grp1: grad w                        err=3.2e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil2 grp1: grad b                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp32: output                        err=5.2e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp32: grad x                       err=3.6e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp32: grad w                       err=3.2e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp32: grad b                       err=2.5e-04 limit=1e-02
+OK    fp16 conv2d k7 s1 dil1 grp32: output                        err=6.4e-04 limit=1e-02
+OK    fp16 conv2d k7 s1 dil1 grp32: grad x                       err=3.5e-04 limit=1e-02
+OK    fp16 conv2d k7 s1 dil1 grp32: grad w                       err=8.0e-04 limit=1e-02
+OK    fp16 conv2d k7 s1 dil1 grp32: grad b                       err=2.5e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp4: output                         err=8.8e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp4: grad x                        err=8.6e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp4: grad w                        err=3.7e-04 limit=1e-02
+OK    fp16 conv2d k3 s1 dil1 grp4: grad b                        err=3.3e-04 limit=1e-02
+OK    fp16 conv2d 3->64 k7 s2 (ResNet input): output               err=7.9e-04 limit=1e-02
+OK    fp16 conv2d 3->64 k7 s2 (ResNet input): grad x              err=4.6e-04 limit=1e-02
+OK    fp16 conv2d 3->64 k7 s2 (ResNet input): grad w              err=6.7e-04 limit=1e-02
+OK    fp16 conv2d 3->64 k7 s2 (ResNet input): grad b              err=2.2e-04 limit=1e-02
+OK    fp16 conv_transpose2d k4 s2: output                         err=7.4e-04 limit=1e-02
+OK    fp16 conv_transpose2d k4 s2: grad x                        err=7.3e-04 limit=1e-02
+OK    fp16 conv_transpose2d k4 s2: grad w                        err=5.1e-04 limit=1e-02
+OK    fp16 conv_transpose2d k4 s2: grad b                        err=1.8e-04 limit=1e-02
+OK    fp16 conv1d k5: output                                      err=6.3e-04 limit=1e-02
+OK    fp16 conv1d k5: grad x                                     err=5.1e-04 limit=1e-02
+OK    fp16 conv1d k5: grad w                                     err=5.8e-04 limit=1e-02
+OK    fp16 conv1d k5: grad b                                     err=2.7e-04 limit=1e-02
+OK    bf16 conv2d k1 s1 dil1 grp1: output                         err=4.0e-03 limit=9e-02
+OK    bf16 conv2d k1 s1 dil1 grp1: grad x                        err=2.6e-03 limit=9e-02
+OK    bf16 conv2d k1 s1 dil1 grp1: grad w                        err=2.4e-03 limit=9e-02
+OK    bf16 conv2d k1 s1 dil1 grp1: grad b                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp1: output                         err=4.4e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp1: grad x                        err=3.9e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp1: grad w                        err=1.9e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp1: grad b                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d k3 s2 dil1 grp1: output                         err=4.4e-03 limit=9e-02
+OK    bf16 conv2d k3 s2 dil1 grp1: grad x                        err=4.2e-03 limit=9e-02
+OK    bf16 conv2d k3 s2 dil1 grp1: grad w                        err=2.0e-03 limit=9e-02
+OK    bf16 conv2d k3 s2 dil1 grp1: grad b                        err=3.4e-03 limit=9e-02
+OK    bf16 conv2d k5 s1 dil1 grp1: output                         err=4.3e-03 limit=9e-02
+OK    bf16 conv2d k5 s1 dil1 grp1: grad x                        err=3.7e-03 limit=9e-02
+OK    bf16 conv2d k5 s1 dil1 grp1: grad w                        err=2.5e-03 limit=9e-02
+OK    bf16 conv2d k5 s1 dil1 grp1: grad b                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d k7 s2 dil1 grp1: output                         err=4.6e-03 limit=9e-02
+OK    bf16 conv2d k7 s2 dil1 grp1: grad x                        err=3.7e-03 limit=9e-02
+OK    bf16 conv2d k7 s2 dil1 grp1: grad w                        err=2.0e-03 limit=9e-02
+OK    bf16 conv2d k7 s2 dil1 grp1: grad b                        err=3.4e-03 limit=9e-02
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 1806336, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 1806336, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 1880064, provided ptr: 0 size: 0
+OK    bf16 conv2d k3 s1 dil2 grp1: output                         err=4.4e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil2 grp1: grad x                        err=2.9e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil2 grp1: grad w                        err=2.5e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil2 grp1: grad b                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp32: output                        err=4.1e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp32: grad x                       err=2.9e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp32: grad w                       err=2.6e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp32: grad b                       err=1.9e-03 limit=9e-02
+OK    bf16 conv2d k7 s1 dil1 grp32: output                        err=4.1e-03 limit=9e-02
+OK    bf16 conv2d k7 s1 dil1 grp32: grad x                       err=2.8e-03 limit=9e-02
+OK    bf16 conv2d k7 s1 dil1 grp32: grad w                       err=2.2e-03 limit=9e-02
+OK    bf16 conv2d k7 s1 dil1 grp32: grad b                       err=1.9e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp4: output                         err=4.0e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp4: grad x                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp4: grad w                        err=2.5e-03 limit=9e-02
+OK    bf16 conv2d k3 s1 dil1 grp4: grad b                        err=2.7e-03 limit=9e-02
+OK    bf16 conv2d 3->64 k7 s2 (ResNet input): output               err=5.3e-03 limit=9e-02
+OK    bf16 conv2d 3->64 k7 s2 (ResNet input): grad x              err=3.4e-03 limit=9e-02
+OK    bf16 conv2d 3->64 k7 s2 (ResNet input): grad w              err=2.1e-03 limit=9e-02
+OK    bf16 conv2d 3->64 k7 s2 (ResNet input): grad b              err=1.8e-03 limit=9e-02
+OK    bf16 conv_transpose2d k4 s2: output                         err=5.1e-03 limit=9e-02
+OK    bf16 conv_transpose2d k4 s2: grad x                        err=3.0e-03 limit=9e-02
+OK    bf16 conv_transpose2d k4 s2: grad w                        err=2.1e-03 limit=9e-02
+OK    bf16 conv_transpose2d k4 s2: grad b                        err=1.8e-03 limit=9e-02
+OK    bf16 conv1d k5: output                                      err=4.4e-03 limit=9e-02
+OK    bf16 conv1d k5: grad x                                     err=4.6e-03 limit=9e-02
+OK    bf16 conv1d k5: grad w                                     err=2.4e-03 limit=9e-02
+OK    bf16 conv1d k5: grad b                                     err=2.1e-03 limit=9e-02
+
+===== fuzz_conv
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+OK    fuzz fp32 b8 256->64 k4x4 s1 d1 p2 g2 67x54                err=2.9e-06 limit=1e-05
+OK    fuzz fp32 b2 24->512 k3x3 s1 d1 p1 g8 28x95                err=1.1e-06 limit=1e-05
+OK    fuzz fp32 b4 24->128 k7x7 s1 d1 p0 g8 76x87                err=2.1e-06 limit=1e-05
+OK    fuzz fp32 b8 16->128 k3x3 s2 d1 p1 g2 72x82                err=8.6e-07 limit=1e-05
+OK    fuzz fp32 b1 8->8 k1x1 s2 d2 p0 g8 94x79                   err=1.1e-07 limit=1e-05
+OK    fuzz fp32 b2 64->1 k3x3 s1 d1 p1 g1 34x85                  err=1.2e-06 limit=1e-05
+OK    fuzz fp32 b4 8->64 k1x1 s1 d1 p0 g1 86x53                  err=1.6e-06 limit=1e-05
+OK    fuzz fp32 b8 128->64 k7x7 s1 d1 p3 g1 27x92                err=1.8e-06 limit=1e-05
+OK    fuzz fp32 b2 24->128 k3x3 s1 d1 p1 g8 20x94                err=8.7e-07 limit=1e-05
+OK    fuzz fp32 b1 1->128 k5x5 s1 d1 p2 g1 26x85                 err=5.0e-07 limit=1e-05
+OK    fuzz fp32 b8 64->512 k4x4 s1 d1 p2 g8 90x51                err=4.3e-06 limit=1e-05
+OK    fuzz fp32 b8 1->16 k5x5 s2 d1 p2 g1 91x96                  err=6.4e-07 limit=1e-05
+OK    fuzz fp32 b1 3->1 k4x4 s2 d1 p0 g1 44x63                   err=7.1e-07 limit=1e-05
+OK    fuzz fp32 b2 256->2 k3x3 s1 d1 p0 g2 21x89                 err=1.0e-06 limit=1e-05
+OK    fuzz fp32 b8 64->8 k1x1 s2 d1 p0 g1 27x63                  err=1.1e-06 limit=1e-05
+OK    fuzz fp32 b8 8->64 k1x1 s1 d1 p0 g8 42x23                  err=4.3e-07 limit=1e-05
+OK    fuzz fp32 b2 64->2 k7x7 s1 d1 p3 g2 25x54                  err=8.1e-07 limit=1e-05
+OK    fuzz fp32 b1 1->64 k5x5 s1 d1 p2 g1 66x41                  err=8.2e-07 limit=1e-05
+OK    fuzz fp32 b1 256->128 k3x3 s1 d1 p1 g2 36x36               err=1.0e-06 limit=1e-05
+OK    fuzz fp32 b1 1->64 k7x7 s1 d1 p3 g1 76x68                  err=1.0e-06 limit=1e-05
+OK    fuzz fp32 b1 16->128 k1x3 s1 d1 p0 g1 74x26                err=6.5e-07 limit=1e-05
+OK    fuzz fp32 b8 32->16 k1x3 s1 d1 p0 g1 61x94                 err=2.2e-06 limit=1e-05
+OK    fuzz fp32 b4 32->128 k1x3 s2 d1 p0 g1 65x69                err=8.9e-07 limit=1e-05
+OK    fuzz fp32 b2 24->1024 k1x1 s1 d1 p0 g8 44x73               err=1.1e-06 limit=1e-05
+OK    fuzz fp32 b8 1024->256 k1x3 s1 d2 p0 g8 21x37              err=6.2e-07 limit=1e-05
+OK    fuzz fp32 b1 64->8 k1x1 s1 d2 p0 g1 20x79                  err=1.0e-06 limit=1e-05
+OK    fuzz fp32 b2 2->64 k3x3 s1 d1 p1 g2 17x67                  err=6.0e-07 limit=1e-05
+OK    fuzz fp32 b1 3->1 k3x3 s2 d1 p0 g1 40x31                   err=1.4e-07 limit=1e-05
+OK    fuzz fp32 b8 8->128 k4x4 s1 d1 p0 g1 66x96                 err=3.1e-06 limit=1e-05
+OK    fuzz fp32 b4 16->1 k1x1 s1 d1 p0 g1 30x35                  err=5.1e-07 limit=1e-05
+OK    fuzz fp32 b4 1->1 k4x4 s1 d1 p0 g1 62x88                   err=2.8e-06 limit=1e-05
+OK    fuzz fp32 b8 512->256 k4x4 s2 d2 p0 g8 63x84               err=8.1e-07 limit=1e-05
+OK    fuzz fp32 b2 64->32 k3x3 s1 d1 p1 g2 50x58                 err=1.1e-06 limit=1e-05
+OK    fuzz fp32 b1 64->1 k4x4 s1 d1 p0 g1 50x36                  err=7.7e-07 limit=1e-05
+OK    fuzz fp32 b4 8->32 k7x7 s2 d1 p0 g1 30x77                  err=4.8e-07 limit=1e-05
+OK    fuzz fp32 b4 3->64 k1x1 s2 d1 p0 g1 67x58                  err=5.7e-07 limit=1e-05
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 182900, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 182900, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 182900, provided ptr: 0 size: 0
+OK    fuzz fp32 b4 1->64 k5x5 s1 d2 p4 g1 59x31                  err=1.3e-06 limit=1e-05
+OK    fuzz fp32 b2 32->2 k1x1 s1 d1 p0 g2 37x96                  err=3.3e-07 limit=1e-05
+OK    fuzz fp32 b1 1->1 k4x4 s1 d1 p0 g1 65x17                   err=3.1e-07 limit=1e-05
+OK    fuzz fp32 b2 256->128 k5x5 s1 d2 p4 g8 70x26               err=1.3e-06 limit=1e-05
+OK    fuzz fp32 b4 32->8 k3x3 s1 d1 p0 g1 30x24                  err=6.3e-07 limit=1e-05
+OK    fuzz fp32 b8 256->256 k7x7 s1 d1 p0 g2 66x48               err=2.6e-06 limit=1e-05
+OK    fuzz fp32 b1 128->8 k1x3 s2 d1 p0 g1 41x74                 err=8.2e-07 limit=1e-05
+OK    fuzz fp32 b2 1024->64 k3x3 s1 d2 p2 g8 88x67               err=2.5e-06 limit=1e-05
+OK    fuzz fp32 b2 128->32 k7x7 s1 d2 p0 g2 85x94                err=3.7e-06 limit=1e-05
+OK    fuzz fp32 b1 64->128 k1x1 s1 d1 p0 g1 83x34                err=2.3e-06 limit=1e-05
+OK    fuzz fp32 b8 128->32 k7x7 s2 d1 p0 g1 24x26                err=6.2e-07 limit=1e-05
+OK    fuzz fp32 b8 3->1 k1x1 s1 d1 p0 g1 58x36                   err=1.6e-07 limit=1e-05
+OK    fuzz fp32 b1 16->128 k4x4 s1 d1 p0 g2 82x92                err=1.2e-06 limit=1e-05
+OK    fuzz fp32 b8 256->16 k1x3 s1 d2 p0 g2 65x93                err=2.1e-06 limit=1e-05
+OK    fuzz fp32 b4 64->1 k4x4 s2 d1 p2 g1 80x88                  err=1.7e-06 limit=1e-05
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 667584, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 667584, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 667584, provided ptr: 0 size: 0
+OK    fuzz fp32 b8 16->16 k3x3 s1 d2 p0 g1 65x23                 err=3.1e-06 limit=1e-05
+OK    fuzz fp32 b1 3->16 k1x3 s2 d1 p0 g1 20x77                  err=5.7e-07 limit=1e-05
+OK    fuzz fp32 b2 256->128 k3x3 s2 d1 p0 g2 61x68               err=9.1e-07 limit=1e-05
+OK    fuzz fp32 b8 32->64 k7x7 s1 d1 p0 g2 35x18                 err=1.0e-06 limit=1e-05
+OK    fuzz fp32 b4 24->1024 k7x7 s1 d1 p3 g8 40x65               err=1.3e-06 limit=1e-05
+OK    fuzz fp32 b1 32->128 k1x1 s1 d1 p0 g1 95x53                err=1.1e-06 limit=1e-05
+OK    fuzz fp32 b1 64->128 k5x5 s1 d1 p2 g1 66x72                err=1.3e-06 limit=1e-05
+OK    fuzz fp32 b1 16->16 k4x4 s2 d1 p2 g1 21x78                 err=9.6e-07 limit=1e-05
+OK    fuzz fp32 b2 512->512 k1x1 s2 d1 p0 g8 27x96               err=9.4e-07 limit=1e-05
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 94962, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 94962, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 94962, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 189924, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 189924, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 189924, provided ptr: 0 size: 0
+OK    fuzz fp16 b1 1->8 k7x7 s1 d2 p0 g1 29x69                   err=2.6e-04 limit=4e-03
+OK    fuzz fp16 b8 256->16 k1x1 s2 d1 p0 g2 71x69                err=1.1e-03 limit=4e-03
+OK    fuzz fp16 b1 64->16 k5x5 s1 d1 p0 g1 31x61                 err=8.2e-04 limit=4e-03
+OK    fuzz fp16 b1 3->1 k3x3 s1 d1 p0 g1 92x34                   err=1.1e-03 limit=4e-03
+OK    fuzz fp16 b1 64->128 k1x1 s2 d1 p0 g1 53x63                err=7.0e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 57953280, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 57953280, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 57953280, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 115906560, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 115906560, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 115906560, provided ptr: 0 size: 0
+OK    fuzz fp16 b1 128->8 k7x7 s1 d2 p6 g1 77x60                 err=3.5e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 246132, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 246132, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 246132, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 492264, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 492264, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 492264, provided ptr: 0 size: 0
+OK    fuzz fp16 b4 3->16 k3x3 s1 d2 p2 g1 53x86                  err=3.5e-04 limit=4e-03
+OK    fuzz fp16 b2 8->8 k3x3 s2 d1 p0 g8 64x34                   err=4.1e-04 limit=4e-03
+OK    fuzz fp16 b2 8->64 k4x4 s1 d1 p2 g1 53x63                  err=7.6e-04 limit=4e-03
+OK    fuzz fp16 b8 128->8 k1x3 s2 d1 p0 g1 25x25                 err=1.1e-03 limit=4e-03
+OK    fuzz fp16 b8 32->32 k5x5 s2 d1 p0 g1 54x61                 err=9.3e-04 limit=4e-03
+OK    fuzz fp16 b8 128->32 k3x3 s2 d1 p1 g2 68x17                err=8.6e-04 limit=4e-03
+OK    fuzz fp16 b8 16->8 k1x3 s1 d1 p0 g1 27x39                  err=8.3e-04 limit=4e-03
+OK    fuzz fp16 b8 32->64 k3x3 s2 d1 p1 g1 67x39                 err=7.8e-04 limit=4e-03
+OK    fuzz fp16 b4 3->32 k5x5 s1 d1 p0 g1 75x96                  err=6.8e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 70400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 70400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 70400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 140800, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 140800, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 140800, provided ptr: 0 size: 0
+OK    fuzz fp16 b8 8->1 k5x5 s2 d2 p4 g1 16x43                   err=3.7e-04 limit=4e-03
+OK    fuzz fp16 b8 32->64 k1x1 s1 d2 p0 g1 27x79                 err=7.4e-04 limit=4e-03
+OK    fuzz fp16 b4 16->256 k7x7 s1 d1 p3 g2 21x16                err=7.7e-04 limit=4e-03
+OK    fuzz fp16 b1 256->1024 k5x5 s1 d2 p4 g8 48x61              err=1.9e-03 limit=4e-03
+OK    fuzz fp16 b4 32->1 k4x4 s1 d1 p2 g1 55x84                  err=1.1e-03 limit=4e-03
+OK    fuzz fp16 b8 1024->64 k1x1 s1 d1 p0 g8 53x52               err=8.3e-04 limit=4e-03
+OK    fuzz fp16 b8 512->64 k7x7 s2 d1 p3 g8 85x67                err=8.9e-04 limit=4e-03
+OK    fuzz fp16 b2 16->128 k3x3 s2 d1 p1 g2 31x31                err=7.6e-04 limit=4e-03
+OK    fuzz fp16 b4 128->64 k5x5 s2 d1 p2 g8 96x76                err=8.1e-04 limit=4e-03
+OK    fuzz fp16 b8 32->256 k3x3 s2 d1 p1 g2 23x72                err=8.5e-04 limit=4e-03
+OK    fuzz fp16 b4 2->128 k3x3 s1 d1 p0 g2 76x66                 err=1.1e-03 limit=4e-03
+OK    fuzz fp16 b1 8->1024 k4x4 s1 d2 p0 g8 62x21                err=4.3e-04 limit=4e-03
+OK    fuzz fp16 b2 8->128 k7x7 s2 d1 p3 g1 34x89                 err=7.6e-04 limit=4e-03
+OK    fuzz fp16 b8 16->32 k3x3 s2 d1 p1 g1 37x58                 err=8.3e-04 limit=4e-03
+OK    fuzz fp16 b4 6->64 k1x3 s2 d1 p0 g2 32x42                  err=9.0e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 11545600, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 11545600, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 11545600, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 23091200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 23091200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 23091200, provided ptr: 0 size: 0
+OK    fuzz fp16 b8 128->32 k5x5 s1 d2 p4 g1 44x41                err=4.4e-04 limit=4e-03
+OK    fuzz fp16 b2 512->8 k3x3 s1 d1 p1 g8 26x39                 err=1.4e-03 limit=4e-03
+OK    fuzz fp16 b4 3->64 k1x1 s1 d1 p0 g1 61x68                  err=4.3e-04 limit=4e-03
+OK    fuzz fp16 b8 512->1024 k1x1 s2 d2 p0 g8 78x48              err=9.1e-04 limit=4e-03
+OK    fuzz fp16 b2 8->1 k3x3 s1 d1 p1 g1 60x16                   err=1.5e-03 limit=4e-03
+OK    fuzz fp16 b8 3->1 k1x3 s1 d1 p0 g1 87x44                   err=1.6e-03 limit=4e-03
+OK    fuzz fp16 b4 32->1 k3x3 s2 d1 p1 g1 57x84                  err=1.2e-03 limit=4e-03
+OK    fuzz fp16 b4 1->64 k3x3 s1 d1 p1 g1 26x42                  err=1.0e-03 limit=4e-03
+OK    fuzz fp16 b4 8->128 k3x3 s2 d1 p1 g1 82x65                 err=6.8e-04 limit=4e-03
+OK    fuzz fp16 b4 128->128 k5x5 s1 d1 p0 g1 86x25               err=8.1e-04 limit=4e-03
+OK    fuzz fp16 b8 128->64 k5x5 s1 d2 p0 g2 74x72                err=1.9e-03 limit=4e-03
+OK    fuzz fp16 b2 3->1 k1x1 s1 d2 p0 g1 72x94                   err=3.3e-04 limit=4e-03
+OK    fuzz fp16 b2 64->64 k4x4 s1 d1 p0 g2 78x44                 err=8.9e-04 limit=4e-03
+OK    fuzz fp16 b4 8->16 k4x4 s1 d1 p0 g1 94x85                  err=7.8e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 403200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 403200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 403200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 806400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 806400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 806400, provided ptr: 0 size: 0
+OK    fuzz fp16 b4 128->32 k1x3 s2 d2 p0 g1 50x45                err=3.2e-04 limit=4e-03
+OK    fuzz fp16 b8 1024->1024 k1x1 s1 d1 p0 g8 47x43             err=7.3e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 190464, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 190464, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 190464, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 380928, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 380928, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 380928, provided ptr: 0 size: 0
+OK    fuzz fp16 b1 64->64 k1x3 s2 d2 p0 g1 31x65                 err=3.1e-04 limit=4e-03
+OK    fuzz fp16 b2 64->64 k1x1 s2 d1 p0 g8 46x24                 err=9.7e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 13770, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 13770, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 13770, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 27540, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 27540, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 27540, provided ptr: 0 size: 0
+OK    fuzz fp16 b4 3->16 k1x3 s2 d2 p0 g1 90x37                  err=4.1e-04 limit=4e-03
+OK    fuzz fp16 b1 32->64 k4x4 s1 d1 p0 g1 32x66                 err=8.7e-04 limit=4e-03
+OK    fuzz fp16 b2 8->64 k3x3 s1 d2 p0 g8 46x32                  err=2.8e-04 limit=4e-03
+OK    fuzz fp16 b8 16->128 k4x4 s2 d1 p0 g2 29x94                err=7.6e-04 limit=4e-03
+OK    fuzz fp16 b1 64->256 k7x7 s1 d1 p0 g8 44x87                err=8.3e-04 limit=4e-03
+OK    fuzz fp16 b1 256->256 k1x3 s1 d1 p0 g2 49x33               err=7.0e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 516096, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 516096, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 516096, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 1032192, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 1032192, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 1032192, provided ptr: 0 size: 0
+OK    fuzz fp16 b1 128->16 k1x3 s1 d2 p0 g1 42x20                err=3.2e-04 limit=4e-03
+OK    fuzz fp16 b4 8->32 k1x3 s2 d1 p0 g1 60x36                  err=6.4e-04 limit=4e-03
+OK    fuzz fp16 b4 32->64 k1x1 s1 d1 p0 g1 18x78                 err=7.4e-04 limit=4e-03
+OK    fuzz fp16 b1 1->1 k1x1 s1 d1 p0 g1 23x60                   err=3.2e-04 limit=4e-03
+OK    fuzz fp16 b4 16->32 k3x3 s1 d1 p1 g1 38x58                 err=7.6e-04 limit=4e-03
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 563200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 563200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 563200, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmFwdRest>, workspace required: 1126400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmBwdRest>, workspace required: 1126400, provided ptr: 0 size: 0
+MIOpen: Warning [IsEnoughWorkspace] [EvaluateInvokers] Solver <GemmWrwUniversal>, workspace required: 1126400, provided ptr: 0 size: 0
+OK    fuzz fp16 b1 16->16 k5x5 s2 d2 p4 g1 88x31                 err=4.2e-04 limit=4e-03
+
+===== grads
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+OK    fp32 grad c1.weight                                        err=2.1e-06 limit=1e-03
+OK    fp32 grad c2.weight                                        err=4.2e-07 limit=1e-03
+OK    fp32 grad c2.bias                                          err=2.0e-07 limit=1e-03
+OK    fp32 grad bn.weight                                        err=1.8e-07 limit=1e-03
+OK    fp32 grad bn.bias                                          err=1.3e-07 limit=1e-03
+OK    fp32 grad ln.weight                                        err=2.9e-07 limit=1e-03
+OK    fp32 grad ln.bias                                          err=2.2e-07 limit=1e-03
+OK    fp32 grad qkv.weight                                       err=1.4e-06 limit=1e-03
+OK    fp32 grad qkv.bias                                         err=1.6e-07 limit=1e-03
+OK    fp32 grad fc.weight                                        err=3.5e-06 limit=1e-03
+OK    fp32 grad fc.bias                                          err=1.8e-07 limit=1e-03
+OK    fp32 grad head.weight                                      err=2.0e-07 limit=1e-03
+OK    fp32 grad head.bias                                        err=9.4e-08 limit=1e-03
+OK    autocast fp16 grad c1.weight                               err=2.9e-02 limit=5e-02
+OK    autocast fp16 grad c2.weight                               err=1.3e-03 limit=5e-02
+OK    autocast fp16 grad c2.bias                                 err=5.5e-04 limit=5e-02
+OK    autocast fp16 grad bn.weight                               err=4.3e-04 limit=5e-02
+OK    autocast fp16 grad bn.bias                                 err=3.8e-03 limit=5e-02
+OK    autocast fp16 grad ln.weight                               err=1.1e-03 limit=5e-02
+OK    autocast fp16 grad ln.bias                                 err=7.2e-04 limit=5e-02
+OK    autocast fp16 grad qkv.weight                              err=8.8e-04 limit=5e-02
+OK    autocast fp16 grad qkv.bias                                err=5.5e-04 limit=5e-02
+OK    autocast fp16 grad fc.weight                               err=8.6e-04 limit=5e-02
+OK    autocast fp16 grad fc.bias                                 err=5.4e-04 limit=5e-02
+OK    autocast fp16 grad head.weight                             err=9.7e-04 limit=5e-02
+OK    autocast fp16 grad head.bias                               err=3.8e-04 limit=5e-02
+OK    autocast bf16 grad c1.weight                               err=4.7e-02 limit=2e-01
+OK    autocast bf16 grad c2.weight                               err=5.5e-03 limit=2e-01
+OK    autocast bf16 grad c2.bias                                 err=6.4e-03 limit=2e-01
+OK    autocast bf16 grad bn.weight                               err=3.8e-03 limit=2e-01
+OK    autocast bf16 grad bn.bias                                 err=6.8e-03 limit=2e-01
+OK    autocast bf16 grad ln.weight                               err=6.7e-03 limit=2e-01
+OK    autocast bf16 grad ln.bias                                 err=4.5e-03 limit=2e-01
+OK    autocast bf16 grad qkv.weight                              err=5.6e-03 limit=2e-01
+OK    autocast bf16 grad qkv.bias                                err=5.0e-03 limit=2e-01
+OK    autocast bf16 grad fc.weight                               err=5.6e-03 limit=2e-01
+OK    autocast bf16 grad fc.bias                                 err=5.8e-03 limit=2e-01
+OK    autocast bf16 grad head.weight                             err=4.9e-03 limit=2e-01
+OK    autocast bf16 grad head.bias                               err=1.5e-03 limit=2e-01
+
+===== train
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+      cpu fp64  loss: 2.306 2.310 2.004 1.569 1.040 1.431 0.332
+      fp32      loss: 2.306 2.310 2.004 1.569 1.040 1.433 0.332
+      fp16      loss: 2.306 2.310 2.004 1.569 1.040 1.353 0.251
+      bf16      loss: 2.306 2.310 2.004 1.567 1.039 1.549 0.329
+OK    train fp32: largest loss difference, first 50 steps       err=6.8e-06 limit=2e-02
+OK    train fp32: final loss minus CPU                      err=1.3e-05 limit=2e-02
+OK    train fp16: largest loss difference, first 50 steps       err=3.2e-04 limit=1e-01
+OK    train fp16: final loss minus CPU                      err=-8.4e-02 limit=1e-01
+OK    train bf16: largest loss difference, first 50 steps       err=3.7e-03 limit=1e-01
+OK    train bf16: final loss minus CPU                      err=-3.4e-03 limit=1e-01
+
+FAILED GROUPS: none
+[gpu.sh] exit=0 | kernel: no new messages

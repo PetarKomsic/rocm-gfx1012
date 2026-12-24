@@ -1,0 +1,17 @@
+
+===== matmul
+OK    matmul fp32 NN, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 NT, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 TN, worst (2048, 2048, 2048)                 err=3.2e-07 limit=1e-06
+OK    matmul fp32 TT, worst (4096, 64, 512)                    err=3.3e-07 limit=1e-06
+OK    matmul fp16 NN, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 NT, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 TN, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul fp16 TT, worst (4096, 1, 4096)                    err=4.9e-04 limit=2e-03
+OK    matmul bf16 NN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 NT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+
+FAILED GROUPS: none
+[gpu.sh] exit=0 | kernel: no new messages | max 65 C

@@ -1,0 +1,138 @@
+# Notes: ROCm on the RX 5500 XT (gfx1012)
+
+Only what was really done and measured, on one RX 5500 XT 8 GB (22 CUs), in December 2026.
+
+## Pieces that could go upstream
+
+The pieces are mostly independent; the llama.cpp kernels (2 to 4) need piece 1.
+
+| piece | where | effect | how to check |
+|---|---|---|---|
+| 1. dot2/dot4 instructions | `patches/llama-pr29427.diff` (rekk30) | pp512 (4B) 187 -> 670 t/s | `tests/ops.sh` |
+| 2. mat-vec kernel that writes its results at the end | `mmvq.cu` in `patches/llama-gfx1012.diff` | generation 54.6 -> 61.2 t/s | `tests/ops.sh` |
+| 3. prompt kernel without shared memory, Q4_K and Q6_K | `mmq-navi14.cu` | pp512 712 -> 1132 t/s | `tests/mmq.sh`, `tests/ops.sh` |
+| 4. attention kernel without shared memory | `fattn-navi14.cu` | pp2048 991 -> 1186 t/s | `tests/fa.sh`, `OP=FLASH_ATTN_EXT tests/ops.sh` |
+| 5. fewer attention blocks with few queries, padded heads | `fattn.cu` | 28/4 heads with 4096 tokens: 434 -> 59 us | `tests/fa.sh`, `tests/depth.sh` |
+| 6. reuse of the quantized input | `ggml-cuda.cu` | generation +1.8 % | `tests/mmq.sh` |
+| 7. navi21 Tensile logic for gfx1012, with int8 | fekoester's script + `patches/gfx1010-tuned-rocblas-i8.diff` | fp16 training up to 20 times faster | `tests/accuracy.py`, `tests/rocblas_i8.py` |
+| 8. MIOpen fixes for gfx101x | `patches/miopen-gfx1012.diff` (PelaGB17) | RNN, GRU and LSTM work | `tests/accuracy.py rnn conv fuzz_conv` |
+
+State on 24 Dec 2026: llama.cpp 29427, rocm-libraries 17927, 17928 and 18065 and rocm-systems 11299 are open; rocm-libraries 17934 is merged.
+
+What a reviewer should know first:
+- Everything was tested on one card. Pieces 2 to 6 were measured on Navi 14 only.
+- Base commits: llama.cpp `1579b02545`, rocm-libraries `8faffed0`, gfx1010-tuned-rocblas `49834e93`.
+- llama.cpp asks contributors to disclose AI use and to understand each line they submit. That applies to this code too.
+
+## Accuracy with the stock package
+
+`tests/gpu.sh 600 .venv/bin/python tests/accuracy.py` (records: `logs/accuracy-stock.txt`, `logs/accuracy-stock-fuzz.txt`)
+- **No silently wrong result.** 415 checks within the limits: matmul in fp32/fp16/bf16 and all 4 transpositions, convolutions, attention, normalization, other operations, gradients, a short training. Also 4800 random matmul shapes bit by bit and 120 random convolutions.
+- Training for 200 steps: fp32 follows CPU fp64 to 3 decimals; fp16 and bf16 are within the limits.
+- These fail with a clear error, not silently:
+  - RNN/GRU/LSTM through MIOpen: `miopenStatusUnknownError` (see rocm-libraries PR 17927). Workaround: `torch.backends.cudnn.enabled = False`, then they are correct.
+  - `bmm` with K=1 goes to Triton: "unsupported target: 'gfx1012'". Workaround: `TORCH_DISABLE_NATIVE_JIT=1` (set by `run.sh` and `tests/gpu.sh`).
+
+## The runtime works without PR 11299 on a kernel with SVM
+
+- The stock runtime computes 22 x 2 x 20 = 880 waves, the kernel driver 22 x 32 = 704, so the runtime asks for one page too many (strace: mmap 7700480 B, the kernel expects 7696384 B). Still `CREATE_QUEUE = 0`.
+- Reason: with `CONFIG_HSA_AMD_SVM` the runtime passes this memory as an SVM range, and the kernel then only requires the range to be *at least* that large (`kfd_queue_buffer_svm_get`). Without SVM it is a BO and must have *exactly* that size.
+- Proof: `HSA_USE_SVM=0 tests/gpu.sh 60 out/minimal` fails, strace shows `CREATE_QUEUE = -1 EINVAL`. This is the fault from TheRock#7472.
+- So do not set `HSA_USE_SVM=0`. The patch is needed only on kernels without SVM.
+
+## PyTorch: rocBLAS kernels
+
+The navi21 Tensile logic was moved to gfx1012 with the script from gfx1010-tuned-rocblas, extended for int8. It is loaded with `ROCBLAS_TENSILE_LIBPATH`. fp16 uses `v_dot2c_f32_f16`, int8 uses `v_dot4c_i32_i8`.
+All accuracy checks pass again, with 4800 random shapes and 600 int8 shapes bit by bit.
+
+| median | stock | new kernels |
+|---|---|---|
+| fp32 2048x2048, TFLOPS NN / TN | 2.88 / 3.61 | 3.78 / 4.35 |
+| fp16 2048x2048, TFLOPS NN / TN | 2.76 / 0.07 | 8.07 / 8.52 |
+| int8 2048x2048, TOPS NN / NT | 2.04 / 1.47 | 8.16 / 14.85 |
+| training 4.3M, tokens/s fp32 / fp16 | 58576 / 4723 | 81384 / 96253 |
+| training 12.3M, tokens/s fp32 / fp16 | 24572 / 2664 | 31097 / 41625 |
+| conv 7x7 s2, weight gradient, fp16 | 16.5 ms | 2.3 ms |
+
+Still weak: bf16 TN (there is no navi21 logic for it), fp16 NN/NT/TT with K=16384 (1.1 to 3.2 TFLOPS), the weight gradient of a 320-channel fp16 convolution (4.6 ms).
+
+## PyTorch: MIOpen
+
+RNN, GRU and LSTM work and are correct (`logs/accuracy-miopen-rnn.txt`). Convolutions, gradients and training: 309 checks, none wrong (`logs/accuracy-miopen-conv.txt`).
+The library must be loaded with `LD_PRELOAD`, otherwise PyTorch takes its own.
+Speed against AMD's library with the same rocBLAS: 7x7 stride 2 weight gradient in fp32 11.8 -> 4.0 ms, 1x1 in fp16 0.26 -> 0.14 ms, the rest is the same.
+bf16 stays slow (input gradient of 3x3 with 320 channels: 96 ms, in fp16 1.1 ms).
+
+## Real models in PyTorch
+
+`tests/models.py chronos|sam2|lora`, records in `logs/model-*.txt`. One run per model, all pass. It needs `transformers`, `peft` and `chronos-forecasting`, and the models in the Hugging Face cache; `install.sh` does not add these.
+
+| model | accuracy | GPU | CPU | VRAM |
+|---|---|---|---|---|
+| Chronos-2 (forecasting), 32 series | 1e-6 from the CPU | 131 ms | 847 ms | 0.5 GB |
+| SAM 2.1 small (segmentation), image 1024 | same mask as the CPU | 228 ms | 1498 ms | 0.9 GB |
+| Qwen3-0.6B, LoRA training in fp16, 4x256 | same next token as the CPU; loss 2.88 -> 0.03 | 1069 tokens/s | not measured | 5.1 GB |
+
+## llama.cpp
+
+Tokens per second, median of 5 runs, ROCm and Vulkan in one session from the same commit: see the table in README.md (`logs/llama-before.txt`, `logs/llama-final.txt`).
+Generation with 4096 tokens already in the context (`logs/llama-depth.txt`), ROCm against Vulkan: 4B 51.3 and 48.1, 7B 39.1 and 36.0 t/s. Before piece 5 the 7B model was at 28.0 t/s here.
+
+What gave the speed:
+1. dot2/dot4 instructions.
+2. `mul_mat_vec_q_walk` (generation): persistent thread groups keep the results and write them at the end. Even 148 writes per 218 MB matrix lower the memory read speed from 221 to 202 GB/s, and a write in each row lowers it to 177.
+3. `mmq-navi14.cu` (prompt): each thread keeps its own row of weights in registers, the input comes through the scalar path, LDS is not used.
+4. `fattn-navi14.cu` (attention for prompts): the same idea, K through DPP8, V through the scalar path. 1.6 to 4 times faster.
+5. Attention for generation: fewer blocks, and one empty head when the head ratio is not a power of two. 28/4 heads (7B) with 4096 tokens: 434 -> 59 us, 40/8: 851 -> 111 us.
+6. Q, K and V have the same input, so it is quantized once.
+
+Checks of the final version, with a clean kernel log: `FLASH_ATTN_EXT` 4466/4466, `MUL_MAT` and `MUL_MAT_ID` 3944/3944, `tests/mmq.sh` 126 shapes against an exact computation (largest error 8.5e-8), `tests/fa.sh` 94 checks (largest 2.3e-5, limit 1e-4).
+Perplexity old -> new: 4B 9.971 -> 9.965, 7B 6.397 -> 6.391. Endurance (`tests/tools/fa-stress.cpp`): over 215,000 repetitions, each result identical bit by bit.
+
+A build for `gfx10-1-generic` gives wrong results in generation, also with the original `mmvq.cu` (177 of 2845 tests). This is an older llama.cpp fault. The new kernels are used only in builds for `gfx1012` (`GGML_HIP_GFX1012`).
+
+## How close this is to the limits of the card
+
+| what | now | limit of the card | used |
+|---|---|---|---|
+| generation 4B / 7B | 62.7 / 41.4 t/s | 88 / 50 t/s (only reading the weights at 221 GB/s) | 71 % / 82 % |
+| prompt 4B, pp512 | about 4.6 TMAC/s | about 10 TMAC/s (int8 dot) | about 46 % |
+| fp16 matmul in PyTorch, 2048x2048 | 8.5 TFLOPS | about 10.7 TFLOPS | about 80 % |
+
+The limits are ideal and cannot be fully reached (unpacking the weights, gaps between kernels, attention).
+
+## Learned about the card
+
+- About 1.5 us are lost between two kernels (computed from a profile, the cause was not measured), so only fewer kernels help. Kernel arguments are in host memory, and the runtime ignores `HIP_FORCE_DEV_KERNARG` for gfx1012 (`rocsettings.cpp`).
+- Attention with few queries: about 128 waves in total are faster than a full card. The small L2 cache is the likely reason, but this was not measured separately.
+- A `volatile` read bypasses the cache and waits. For prefetching use a normal read and `asm volatile("" :: "v"(x))`.
+- Scalar read latency: cache 64, GL1 131, VRAM about 490 cycles. A kernel that uses only the scalar path is limited by it.
+- Waves per SIMD: 5 with up to 200 registers, 6 with up to 168. `__launch_bounds__` must have the real number of threads.
+- FP16 sums lose accuracy with the number of cells: 1024 per block give an error of 2.3e-5, 4096 give 1e-4.
+- Compiler: `__builtin_bit_cast` on a vector from address space 4 ignored the index (wrong results). A `continue` in the middle of the main loop doubles the registers.
+
+## Do not repeat
+
+- **Blocks of 20 waves (640 threads with 184 registers): the queue hangs, "Illegal opcode in command stream".** Twice; the card recovered without a reset.
+- **Two accuracy tests with 4 processes each at once:** `ring sdma0 timeout`, "unsuccessful queues preemption", then a reset of the card. The desktop session died. That is why `tests/gpu.sh` has a lock.
+- No gain: larger blocks, CU mode, shifted starts, FP32 sums (more accurate but slower), manual register allocation, `GGML_CUDA_GRAPH_OPT=1`.
+- `K_vram=512` looked like 1145 t/s, but it was false: `load_tiles` read only 256 of 512 columns.
+
+## Temperature
+
+Sampled every 50 ms while training the CNN:
+
+| | median | p95 | highest spike | time paused |
+|---|---|---|---|---|
+| no pauses | 79 C | 82 C | 94 C | 0 |
+| pause at 78, continue at 68 (2 s average) | 76 C | 78 C | 91 C | 2 % |
+
+Spikes last about a third of a second, when the card draws the full 120 W. Pauses do not prevent them; the power limit is there for that.
+The guard can be checked without load on the card: `python3 tests/gpu_guard_test.py`.
+
+## Working on the kernels
+
+`tests/tools/variant.sh` builds a trial library in seconds and `tests/ab.sh` compares it with the existing one. After a change run `tests/ops.sh` (also with `OP=FLASH_ATTN_EXT`), `tests/mmq.sh` and `tests/fa.sh`.
+The rest of `tests/tools/` are small probes for measuring the card.
+
+Ideas that were not tried: the prompt kernel for Q5_K and Q8_0, bf16 in PyTorch (the largest gap), fewer kernels per token (an estimated 1 to 3 %), a test of several hours.

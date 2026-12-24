@@ -1,0 +1,25 @@
+MIOpen: Warning [OpenRuntimeLibraryForDevice] CK grouped conv library not found for device gfx1012: libMIOpenCKGroupedConv_gfx1012.so: cannot open shared object file: No such file or directory
+MIOpen: Warning [ParseAndLoadDb] File is unreadable: "./build/miopen/share/miopen/db/gfx1012_11.HIP.fdb.txt"
+ms     convolution                        forward    grad x   grad w
+fp32   b8 64->64 k3 s1 g1 56x56               0.25     0.28     0.67
+fp32   b8 256->256 k3 s1 g1 14x14             0.26     0.27     0.30
+fp32   b2 320->320 k3 s1 g1 64x64             1.86     1.91     3.23
+fp32   b8 256->64 k1 s1 g1 56x56              0.22     0.32     1.11
+fp32   b8 3->64 k7 s2 g1 224x224              0.50     1.19     3.97
+fp32   b8 128->128 k3 s2 g1 56x56             0.54     0.61     1.58
+fp32   b8 96->96 k7 s1 g96 56x56              2.36     3.41     3.05
+fp16   b8 64->64 k3 s1 g1 56x56               0.15     0.18     0.44
+fp16   b8 256->256 k3 s1 g1 14x14             0.15     0.16     0.18
+fp16   b2 320->320 k3 s1 g1 64x64             1.03     1.06     4.02
+fp16   b8 256->64 k1 s1 g1 56x56              0.14     0.19     0.72
+fp16   b8 3->64 k7 s2 g1 224x224              0.41     0.99     2.27
+fp16   b8 128->128 k3 s2 g1 56x56             0.35     0.37     1.22
+fp16   b8 96->96 k7 s1 g96 56x56              2.34     3.39     1.85
+bf16   b8 64->64 k3 s1 g1 56x56               1.72    12.80     2.89
+bf16   b8 256->256 k3 s1 g1 14x14             1.69     1.31     1.19
+bf16   b2 320->320 k3 s1 g1 64x64             7.15    96.35    11.71
+bf16   b8 256->64 k1 s1 g1 56x56              0.50     5.49     4.56
+bf16   b8 3->64 k7 s2 g1 224x224              1.50    15.71     8.16
+bf16   b8 128->128 k3 s2 g1 56x56             1.45     9.42     1.40
+bf16   b8 96->96 k7 s1 g96 56x56              2.44     3.48     9.69
+[gpu.sh] exit=0 | kernel: no new messages

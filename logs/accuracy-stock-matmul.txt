@@ -1,0 +1,32 @@
+
+===== matmul
+WRONG matmul fp32 NN, worst (1024, 4096, 256)                  err=3.1e-07 limit=2e-07
+WRONG matmul fp32 NT, worst (2048, 2048, 2048)                 err=3.6e-07 limit=2e-07
+WRONG matmul fp32 TN, worst (1000, 1000, 1000)                 err=3.0e-07 limit=2e-07
+WRONG matmul fp32 TT, worst (4096, 64, 512)                    err=3.3e-07 limit=2e-07
+WRONG matmul fp16 NN, worst (4096, 1, 4096)                    err=1.0e+00 limit=2e-03
+WRONG matmul fp16 NT, worst (4096, 1, 4096)                    err=1.0e+00 limit=2e-03
+WRONG matmul fp16 TN, worst (4096, 1, 4096)                    err=1.0e+00 limit=2e-03
+WRONG matmul fp16 TT, worst (4096, 1, 4096)                    err=8.6e-02 limit=2e-03
+OK    matmul bf16 NN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 NT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TN, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+OK    matmul bf16 TT, worst (4096, 1, 4096)                    err=3.9e-03 limit=2e-02
+failed: 8
+
+===== exact
+OK    exact fp32 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp32 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact fp16 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 NN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 NT, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 TN, number of wrong elements                    err=0.0e+00 limit=0e+00
+OK    exact bf16 TT, number of wrong elements                    err=0.0e+00 limit=0e+00
+
+FAILED GROUPS: matmul (1)
+[gpu.sh] exit=1 | kernel: no new messages
