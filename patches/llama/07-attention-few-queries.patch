@@ -1,0 +1,101 @@
+Generation: attention with few queries
+
+Fewer parallel blocks, and padding when the number of Q heads per K head is not a power of two.
+Qwen2.5-7B (28 heads, 4 KV heads) with 4096 tokens in the context: generation 28.5 -> 39.3 t/s.
+Needs: 02.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index b54802f..358ffd1 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -1583,6 +1583,15 @@ void launch_fattn(
+             }
+         }
+ 
++        // Measured on RX 5500 XT: a few warps per SIMD are faster than as many parallel blocks as the GPU can hold.
++        // The number of KV cells per block is limited because of the rounding errors of the FP16 sums.
++        if (cc == GGML_CUDA_CC_NAVI14) {
++            const int nwarps_dst = ntiles_dst*nwarps;
++            const int n_kv_block = nwarps_dst <= 160 ? 1024 : 2048;
++            parallel_blocks = nwarps_dst <= 160 ? std::max((ncols < 64 ? 128 : 256)/nwarps_dst, 2) : 1;
++            parallel_blocks = std::min(std::max(parallel_blocks, int((n_kv + n_kv_block - 1)/n_kv_block)), ntiles_KV);
++        }
++
+         blocks_num.x = ntiles_x;
+         blocks_num.y = parallel_blocks;
+         blocks_num.z = ntiles_z_gqa*K->ne[2]*Q->ne[3];
+diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
+index 83eb95e..aed8a29 100644
+--- a/ggml/src/ggml-cuda/fattn-tile.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile.cuh
+@@ -786,15 +786,19 @@ static __global__ void flash_attn_tile(
+ 
+     const int col_Q_0 = blockIdx.x * ncols1; // Index of the first Q column for this CUDA block to work on.
+ 
+-    const int sequence = blockIdx.z / (ne02/ncols2);
+-    const int head0 = blockIdx.z*ncols2 - sequence*ne02; // == blockIdx.z % (ne02/ncols2)
++    const int gqa_ratio    = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
++    const int ntiles_z_gqa = (gqa_ratio + ncols2 - 1) / ncols2;
++    const int sequence     = blockIdx.z / (ne12*ntiles_z_gqa);
++    const int tile_z       = blockIdx.z - sequence*ne12*ntiles_z_gqa;
++    const int zt_gqa       = tile_z % ntiles_z_gqa;
++    const int head0        = tile_z/ntiles_z_gqa*gqa_ratio + zt_gqa*ncols2;
++    const int c_max        = min(ncols2, gqa_ratio - zt_gqa*ncols2) - 1; // larger c are only padding
+     // For sparse attention, ne11 is the capacity of each index list, not the KV cache length.
+     const int64_t list = use_sparse ? int64_t(sequence % ne33)*gridDim.x + blockIdx.x : 0;
+     const int32_t * rows = use_sparse ? KV_max + list*ne11 :
+         use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
+     __builtin_assume(!use_kv_rows || rows != nullptr);
+     const fattn_bias_indexed head_bias = bias_indexed ? bias.for_head(int64_t(sequence)*ne01.z, head0) : bias;
+-    const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     const float2 * Q_f2 = Q + s03*sequence + s02* head0;
+     const T_K   * K_h2 = K + s13*sequence + s12*(head0 / gqa_ratio);
+     const T_V   * V_h2 = V + s23*sequence + s22*(head0 / gqa_ratio); // K and V have same shape
+@@ -850,7 +854,7 @@ static __global__ void flash_attn_tile(
+         const int jc = jc0 + (threadIdx.y / np)*cpw;
+ 
+         const int j = jc / ncols2;
+-        const int c = jc % ncols2;
++        const int c = min(jc % ncols2, c_max);
+ 
+         constexpr int cpy_ne_D = cpy_ne < DKQp/warp_size ? cpy_ne : DKQp/warp_size;
+ 
+@@ -996,7 +1000,7 @@ static __global__ void flash_attn_tile(
+ #pragma unroll
+         for (int jc0 = 0; jc0 < cpw; ++jc0) {
+             const int jc = jc0 + (threadIdx.y/np)*cpw;
+-            const float sink = sinks[head0 + jc % ncols2];
++            const float sink = sinks[head0 + min(jc % ncols2, c_max)];
+ 
+             float KQ_max_new_j = fmaxf(KQ_max[jc0], sink);
+             const float KQ_max_scale = expf(KQ_max[jc0] - KQ_max_new_j);
+@@ -1032,6 +1036,9 @@ static __global__ void flash_attn_tile(
+         if (ncols1 > 1 && col_Q_0 + j >= int(ne01.z)) {
+             return;
+         }
++        if (c > c_max) {
++            continue;
++        }
+ 
+         const float rowsum = gridDim.y == 1 ? KQ_sum[jc0] : 1.0f;
+ 
+@@ -1267,12 +1274,16 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
+     }
+ 
+     if constexpr (DKQ <= 512 && DKQ != 320 && DKQ != 192) {
+-        if (use_gqa_opt && gqa_ratio % 8 == 0) {
++        // On Navi 14 with few queries, padding columns are faster than reading K and V again for each group of Q heads.
++        const bool pad_gqa = use_gqa_opt && ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_NAVI14 &&
++            Q->ne[1] <= (gqa_ratio < 8 ? 4 : 1);
++
++        if (use_gqa_opt && (gqa_ratio % 8 == 0 || (pad_gqa && gqa_ratio > 4))) {
+             launch_fattn_tile_switch_ncols1<DKQ, DV, 8, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
+             return;
+         }
+ 
+-        if (use_gqa_opt && gqa_ratio % 4 == 0) {
++        if (use_gqa_opt && (gqa_ratio % 4 == 0 || (pad_gqa && gqa_ratio == 3))) {
+             launch_fattn_tile_switch_ncols1<DKQ, DV, 4, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
+             return;
+         }

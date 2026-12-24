@@ -1,0 +1,356 @@
+Prompt processing: attention kernel without shared memory
+
+For head size 128 and KV cache in FP16. K is shared between threads with DPP8, V goes into scalar registers.
+pp512 1149 -> 1277 t/s, pp2048 1007 -> 1199.
+Needs: 01, 02.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/fattn-navi14.cu b/ggml/src/ggml-cuda/fattn-navi14.cu
+new file mode 100644
+index 0000000..91b2480
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-navi14.cu
+@@ -0,0 +1,311 @@
++#include "fattn-navi14.cuh"
++#include "fattn-common.cuh"
++
++#include <cfloat>
++
++#if defined(GGML_USE_HIP)
++
++// Each thread calculates one Q column and keeps Q and the VKQ sums in registers. All threads of a warp have the same K/V head.
++// V goes into scalar registers. K goes into vector registers, 8 neighboring threads load different parts and share them with DPP8.
++// Scalar loads alone are not fast enough for both. There is no shared memory and no barrier.
++
++static constexpr int FATTN_NAVI14_D        = 128; // head size
++static constexpr int FATTN_NAVI14_NWARPS   = 2;   // warps per CUDA block
++static constexpr int FATTN_NAVI14_NSIMDS   = 44;
++static constexpr int FATTN_NAVI14_NBATCH_K = 8;   // KV cells per iteration
++static constexpr int FATTN_NAVI14_NFLUSH   = 128; // max. iterations before the FP16 sums are added to FP32 sums in dst
++
++#if defined(__gfx1012__)
++typedef int fattn_navi14_int4  __attribute__((ext_vector_type(4)));
++typedef int fattn_navi14_int16 __attribute__((ext_vector_type(16), aligned(4)));
++
++// ptr must be the same for all threads of the warp
++static __device__ __forceinline__ fattn_navi14_int16 fattn_navi14_load_scalar(const char * ptr) {
++    return *(const __attribute__((address_space(4))) fattn_navi14_int16 *) (uintptr_t) ptr;
++}
++
++// ptr must be the same for all threads of the warp, only offset can be different
++static __device__ __forceinline__ fattn_navi14_int4 fattn_navi14_load_vector(const char * ptr, const uint32_t offset) {
++    const __attribute__((address_space(1))) char * ptr_global = (const __attribute__((address_space(1))) char *) (uintptr_t) ptr;
++    asm("" : "+s"(ptr_global)); // keeps the address in scalar registers
++    return *(const __attribute__((address_space(1))) fattn_navi14_int4 *) (ptr_global + offset);
++}
++
++// dst = (VKQ + dst*scale_dst)*scale
++template <bool add_dst>
++static __device__ __forceinline__ void fattn_navi14_store(float4 * dst, const int * VKQ, const float scale_dst, const float scale) {
++#pragma unroll
++    for (int i = 0; i < FATTN_NAVI14_D/4; ++i) {
++        const float2 lo  = __half22float2(__builtin_bit_cast(half2, VKQ[2*i + 0]));
++        const float2 hi  = __half22float2(__builtin_bit_cast(half2, VKQ[2*i + 1]));
++        const float4 old = add_dst ? dst[i] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        dst[i] = make_float4(
++            (lo.x + old.x*scale_dst)*scale, (lo.y + old.y*scale_dst)*scale, (hi.x + old.z*scale_dst)*scale, (hi.y + old.w*scale_dst)*scale);
++        if (i % 8 == 7) {
++            __builtin_amdgcn_sched_barrier(0); // saves registers
++        }
++    }
++}
++#endif // defined(__gfx1012__)
++
++__launch_bounds__(FATTN_NAVI14_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void flash_attn_navi14(
++        const char * __restrict__ Q, const char * __restrict__ K, const char * __restrict__ V, const char * __restrict__ mask,
++        float * __restrict__ dst, const float scale, const int ncols, const int gqa_ratio, const int n_head, const int n_kv,
++        const int64_t nb01, const int64_t nb02, const int64_t nb11, const int64_t nb12, const int64_t nb21, const int64_t nb22, const int64_t nb31) {
++#if defined(__gfx1012__)
++    constexpr int D        = FATTN_NAVI14_D;
++    constexpr int nbatch_K = FATTN_NAVI14_NBATCH_K;
++    constexpr int nsteps_K = nbatch_K/2;            // 4 rows times half a row per step
++    constexpr int nlines   = D*sizeof(half)/64;     // cache lines per K/V row
++
++    const int tid = threadIdx.y*ggml_cuda_get_physical_warp_size() + threadIdx.x;
++    // of all Q columns with the same K/V head, the last ones come first because they usually see the most KV cells
++    const int col = (gridDim.y - 1 - blockIdx.y)*blockDim.x*blockDim.y + tid;
++    if (__builtin_amdgcn_ballot_w32(col < ncols) == 0) {
++        return;
++    }
++    const int col_Q = min(col, ncols - 1); // all threads of the warp need to stay active because they share K
++    const int token = col_Q / gqa_ratio;
++    const int head  = col_Q % gqa_ratio + blockIdx.x*gqa_ratio;
++
++    // KQ is calculated as log2, the exponential function is then a single instruction
++    const float log2e = 1.44269504f;
++
++    half2 q[D/2];
++    {
++        const float4 * Q_col = (const float4 *) (Q + token*nb01 + head*nb02);
++        float4 tmp[D/4];
++#pragma unroll
++        for (int i = 0; i < D/4; ++i) {
++            tmp[i] = Q_col[i];
++        }
++        __builtin_amdgcn_sched_barrier(0);
++#pragma unroll
++        for (int i = 0; i < D/4; ++i) {
++            q[2*i + 0] = make_half2(tmp[i].x*(scale*log2e), tmp[i].y*(scale*log2e));
++            q[2*i + 1] = make_half2(tmp[i].z*(scale*log2e), tmp[i].w*(scale*log2e));
++            // else the compiler keeps tmp in registers until q is used
++            asm volatile("" :: "v"(__builtin_bit_cast(int, q[2*i + 0])), "v"(__builtin_bit_cast(int, q[2*i + 1])));
++        }
++    }
++
++    K += blockIdx.x*nb12;
++    V += blockIdx.x*nb22;
++    const int4 * mask_col = (const int4 *) (mask + token*nb31);
++
++    int   VKQ[D/2] = {0}; // half2, only changed in place with asm, otherwise the compiler needs twice the registers
++    float KQ_max = -FLT_MAX/2.0f;
++    float KQ_sum = 0.0f;
++
++    float4 * dst_col = (float4 *) (dst + int64_t(token*n_head + head)*D);
++    float KQ_max_dst = 0.0f; // KQ_max of the sums in dst
++    bool  dst_used   = false;
++    int   nbatches   = 0;    // since the last write to dst
++
++    // Loads the mask of the next batch, skips batches where it is -INFINITY for all threads of the warp.
++    int4 mask_next;
++    auto next_batch = [&](int k0) {
++        bool visible = false;
++        do {
++            k0 += nbatch_K;
++            if (k0 >= n_kv) {
++                break;
++            }
++            mask_next = mask_col[k0/nbatch_K];
++            const int mask_and = mask_next.x & mask_next.y & mask_next.z & mask_next.w;
++            visible = __builtin_amdgcn_ballot_w32((mask_and & 0xFC00FC00) != 0xFC00FC00) != 0;
++        } while (!visible);
++        return k0;
++    };
++
++    float KQ[nbatch_K] = {0.0f};
++    fattn_navi14_int4 K_k[2][4]; // the loads for the next step are always in flight
++    auto load_K = [&](const int k0, const int step) {
++#pragma unroll
++        for (int k1 = 0; k1 < 4; ++k1) {
++            K_k[step % 2][k1] = fattn_navi14_load_vector(K + (k0 + step/2*4 + k1)*nb11 + step%2*128, threadIdx.x%8*16);
++        }
++    };
++    // KQ += K @ Q for one half of a step
++    auto dot_K = [&](const int step, const int half) {
++#pragma unroll
++        for (int i = 16*half; i < 16*half + 16; ++i) {
++#pragma unroll
++            for (int k1 = 0; k1 < 4; ++k1) {
++                asm("v_dot2c_f32_f16_dpp %0, %1, %2 dpp8:[%3,%3,%3,%3,%3,%3,%3,%3]"
++                    : "+v"(KQ[step/2*4 + k1]) : "v"(K_k[step % 2][k1][i % 4]), "v"(q[step%2*32 + i]), "i"(i / 4));
++            }
++        }
++    };
++
++    int k0 = next_batch(-nbatch_K);
++    if (k0 < n_kv) {
++        load_K(k0, 0);
++#pragma unroll
++        for (int step = 0; step < nsteps_K; ++step) {
++            if (step + 1 < nsteps_K) {
++                load_K(k0, step + 1);
++            }
++            __builtin_amdgcn_sched_barrier(0);
++            dot_K(step, 0);
++            dot_K(step, 1);
++            __builtin_amdgcn_sched_barrier(0);
++        }
++    }
++
++    int prefetch = 0;
++    while (k0 < n_kv) {
++        if (nbatches++ == FATTN_NAVI14_NFLUSH) {
++            if (col < ncols) {
++                if (dst_used) {
++                    fattn_navi14_store<true>(dst_col, VKQ, __builtin_amdgcn_exp2f(KQ_max_dst - KQ_max), 1.0f);
++                } else {
++                    fattn_navi14_store<false>(dst_col, VKQ, 0.0f, 1.0f);
++                }
++            }
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                VKQ[i] = 0;
++            }
++            KQ_max_dst = KQ_max;
++            dst_used   = true;
++            nbatches   = 1;
++        }
++
++        float KQ_max_new = KQ_max;
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            const half2 m = ((const half2 *) &mask_next)[k1/2];
++            KQ[k1] += float(k1 % 2 == 0 ? m.x : m.y)*log2e;
++            KQ_max_new = fmaxf(KQ_max_new, KQ[k1] + FATTN_KQ_MAX_OFFSET*log2e);
++        }
++
++        // K of the next batch is multiplied while the rows of V are being loaded
++        const int k0_next = next_batch(k0);
++        const int k0_K    = min(k0_next, n_kv - nbatch_K); // after the last batch the result is not used
++        load_K(k0_K, 0);
++
++        // each thread loads one cache line of the next V batch, this hides most of the latency of the scalar loads
++        asm volatile("" :: "v"(prefetch));
++        prefetch = *(const int *) (V + (k0_K + threadIdx.x%nbatch_K)*nb21 + threadIdx.x/nbatch_K*64);
++
++        if (__builtin_amdgcn_ballot_w32(KQ_max_new != KQ_max) != 0) {
++            const float KQ_max_scale = __builtin_amdgcn_exp2f(KQ_max - KQ_max_new);
++            KQ_max  = KQ_max_new;
++            KQ_sum *= KQ_max_scale;
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                asm("v_pk_mul_f16 %0, %0, %1 op_sel_hi:[1,0]" : "+v"(VKQ[i]) : "v"(half(KQ_max_scale)));
++            }
++        }
++
++        half KQ_exp[nbatch_K];
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            const float val = __builtin_amdgcn_exp2f(KQ[k1] - KQ_max);
++            KQ_sum += val;
++            KQ_exp[k1] = val;
++            KQ[k1] = 0.0f;
++        }
++
++        // VKQ += V @ KQ
++#pragma unroll
++        for (int k1 = 0; k1 < nbatch_K; ++k1) {
++            fattn_navi14_int16 V_k[nlines];
++#pragma unroll
++            for (int l = 0; l < nlines; ++l) {
++                V_k[l] = fattn_navi14_load_scalar(V + (k0 + k1)*nb21 + l*64);
++            }
++            if (k1 % 2 == 0 && k1/2 + 1 < nsteps_K) {
++                load_K(k0_K, k1/2 + 1);
++            }
++            __builtin_amdgcn_sched_barrier(0);
++            dot_K(k1/2, k1%2);
++            __builtin_amdgcn_sched_barrier(0);
++#pragma unroll
++            for (int i = 0; i < D/2; ++i) {
++                asm("v_pk_fma_f16 %0, %1, %2, %0 op_sel_hi:[1,0,1]" : "+v"(VKQ[i]) : "s"(V_k[i/16][i%16]), "v"(KQ_exp[k1]));
++            }
++            __builtin_amdgcn_sched_barrier(0); // keeps the loads next to their use, there are only 106 scalar registers
++        }
++        k0 = k0_next;
++    }
++
++    if (col >= ncols) {
++        return;
++    }
++    const float VKQ_scale = KQ_sum == 0.0f ? 0.0f : 1.0f/KQ_sum; // the sum is 0 if the mask is -INFINITY for all KV cells
++    if (dst_used) {
++        fattn_navi14_store<true>(dst_col, VKQ, __builtin_amdgcn_exp2f(KQ_max_dst - KQ_max), VKQ_scale);
++    } else {
++        fattn_navi14_store<false>(dst_col, VKQ, 0.0f, VKQ_scale);
++    }
++#else
++    GGML_UNUSED_VARS(Q, K, V, mask, dst, scale, ncols, gqa_ratio, n_head, n_kv, nb01, nb02, nb11, nb12, nb21, nb22, nb31);
++    NO_DEVICE_CODE;
++#endif // defined(__gfx1012__)
++}
++
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * Q    = dst->src[0];
++    const ggml_tensor * K    = dst->src[1];
++    const ggml_tensor * V    = dst->src[2];
++    const ggml_tensor * mask = dst->src[3];
++
++    for (int i = 4; i < GGML_MAX_SRC; ++i) {
++        if (dst->src[i] != nullptr) {
++            return false;
++        }
++    }
++
++    const float scale         = ggml_get_op_params_f32(dst, 0);
++    const float max_bias      = ggml_get_op_params_f32(dst, 1);
++    const float logit_softcap = ggml_get_op_params_f32(dst, 2);
++    if (max_bias != 0.0f || logit_softcap != 0.0f) {
++        return false;
++    }
++
++    if (Q->type != GGML_TYPE_F32 || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16 || !mask || mask->type != GGML_TYPE_F16) {
++        return false;
++    }
++    if (Q->ne[0] != FATTN_NAVI14_D || V->ne[0] != FATTN_NAVI14_D || K->ne[3] != Q->ne[3] || mask->ne[2] != 1 ||
++            K->ne[1] % FATTN_NAVI14_NBATCH_K != 0) {
++        return false;
++    }
++    // scalar loads that cross cache lines are slow
++    if (V->nb[1] % 64 != 0 || V->nb[2] % 64 != 0 || K->nb[1] % 16 != 0 || K->nb[2] % 16 != 0 ||
++            Q->nb[1] % 16 != 0 || Q->nb[2] % 16 != 0 || mask->nb[1] % 16 != 0) {
++        return false;
++    }
++
++    const int gqa_ratio   = Q->ne[2] / K->ne[2];
++    const int ncols       = Q->ne[1] * gqa_ratio;
++    const int warp_size   = ggml_cuda_info().devices[ctx.device].warp_size;
++    const int ncols_block = FATTN_NAVI14_NWARPS*warp_size;
++
++    // each warp processes all KV cells, with too few warps the tile kernel is faster because it splits the KV cells
++    if ((ncols + warp_size - 1)/warp_size * K->ne[2] < FATTN_NAVI14_NSIMDS) {
++        return false;
++    }
++
++    const dim3 block_nums(K->ne[2], (ncols + ncols_block - 1)/ncols_block);
++    const dim3 block_dims(warp_size, FATTN_NAVI14_NWARPS);
++    for (int64_t i3 = 0; i3 < Q->ne[3]; ++i3) {
++        ggml_cuda_kernel_launch(flash_attn_navi14, ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, ctx.stream()),
++            (const char *) Q->data + i3*Q->nb[3], (const char *) K->data + i3*K->nb[3], (const char *) V->data + i3*V->nb[3],
++            (const char *) mask->data + i3 % mask->ne[3] * mask->nb[3], (float *) ((char *) dst->data + i3*dst->nb[3]),
++            scale, ncols, gqa_ratio, int(Q->ne[2]), int(K->ne[1]),
++            int64_t(Q->nb[1]), int64_t(Q->nb[2]), int64_t(K->nb[1]), int64_t(K->nb[2]), int64_t(V->nb[1]), int64_t(V->nb[2]), int64_t(mask->nb[1]));
++    }
++    return true;
++}
++
++#else // defined(GGML_USE_HIP)
++
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    GGML_UNUSED_VARS(ctx, dst);
++    return false;
++}
++
++#endif // defined(GGML_USE_HIP)
+diff --git a/ggml/src/ggml-cuda/fattn-navi14.cuh b/ggml/src/ggml-cuda/fattn-navi14.cuh
+new file mode 100644
+index 0000000..492a328
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-navi14.cuh
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "common.cuh"
++
++// Flash attention for RX 5500 XT and many Q columns. Returns false without any work if the tensors are not supported.
++bool ggml_cuda_flash_attn_ext_navi14(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index f19ed62..78ce61f 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -1,4 +1,5 @@
+ #include "common.cuh"
++#include "fattn-navi14.cuh"
+ #include "fattn-common.cuh"
+ #include "fattn-mma-f16.cuh"
+ #include "fattn-tile.cuh"
+@@ -921,6 +922,9 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    if (ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_NAVI14 && ggml_cuda_flash_attn_ext_navi14(ctx, dst)) {
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");

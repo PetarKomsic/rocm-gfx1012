@@ -1,4 +1,4 @@
-// MUL_MAT Q4_K/Q6_K on the card for many matrix shapes: results to a file, time per operation to the output. Used by tests/mmq.sh.
+// MUL_MAT Q4_K/Q5_K/Q6_K/Q8_0 on the card for many matrix shapes: results to a file, time per operation to the output. Used by tests/mmq.sh.
 // mmq-shapes OUTPUT [rows columns K]...   (without shapes: the built-in list)
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -35,7 +35,7 @@ int main(int argc, char ** argv) {
     for (auto & v : noise) v = nd(rng);
     std::vector<uint8_t> w;
     shape prev = {0, 0, 0, false}; ggml_type prev_type = GGML_TYPE_F32;
-    for (ggml_type type : {GGML_TYPE_Q4_K, GGML_TYPE_Q6_K}) for (const shape & s : o) {
+    for (ggml_type type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0}) for (const shape & s : o) {
         const int reps = 20;
         ggml_context * c = ggml_init({ggml_tensor_overhead()*(reps + 8) + ggml_graph_overhead(), nullptr, true});
         ggml_tensor * a  = ggml_new_tensor_2d(c, type, s.k, s.m);
@@ -57,7 +57,7 @@ int main(int argc, char ** argv) {
         }
         for (size_t i = 0; !same && i < w.size(); i += block_size) {
             const ggml_fp16_t d[2] = {ggml_fp32_to_fp16(1e-3f*(1 + rng() % 100)), ggml_fp32_to_fp16(1e-3f*(1 + rng() % 100))};
-            if (type == GGML_TYPE_Q4_K) memcpy(&w[i], d, 4); else memcpy(&w[i + block_size - 2], d, 2);
+            memcpy(&w[type == GGML_TYPE_Q6_K ? i + block_size - 2 : i], d, type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ? 4 : 2);
         }
         std::vector<float> x(ggml_nelements(bv));
         for (size_t i = 0; i < x.size(); ++i) x[i] = i / 32 % 11 == 5 ? 0.0f : noise[i % noise.size()]*(1 + i / 64 % 7); // also blocks of all zeros

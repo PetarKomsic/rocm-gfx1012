@@ -4,23 +4,26 @@ Only what was really done and measured, on one RX 5500 XT 8 GB (22 CUs), in Dece
 
 ## Pieces that could go upstream
 
-The pieces are mostly independent; the llama.cpp kernels (2 to 4) need piece 1.
+| patch | effect | how to check |
+|---|---|---|
+| `llama/01-dot-instructions` (rekk30) | pp512 188 -> 670 t/s, generation 51.6 -> 55.5 | `tests/ops.sh` |
+| `llama/02-navi14-device-id` | none, the next ones need it | `tests/ops.sh` |
+| `llama/03-matvec-late-writes` | generation 55.5 -> 62.6 t/s | `tests/ops.sh` |
+| `llama/04-mmq-config` | pp512 670 -> 714 t/s | `tests/ops.sh` |
+| `llama/05-mmq-registers` | pp512 714 -> 1149 t/s | `tests/mmq.sh`, `tests/ops.sh` |
+| `llama/06-attention-registers` | pp512 1149 -> 1277 t/s | `tests/fa.sh`, `OP=FLASH_ATTN_EXT tests/ops.sh` |
+| `llama/07-attention-few-queries` | 7B with 4096 tokens in the context: generation 28.5 -> 39.3 t/s | `tests/fa.sh`, `tests/depth.sh` |
+| `llama/08-reuse-quantized-src1` | generation 62.5 -> 63.7 t/s | `tests/mmq.sh` |
+| `gfx1010-tuned-rocblas-i8.diff` with fekoester's script: navi21 Tensile logic for gfx1012 | fp16 training up to 20 times faster | `tests/accuracy.py`, `tests/rocblas_i8.py` |
+| `miopen-gfx1012.diff` (PelaGB17) | RNN, GRU and LSTM work | `tests/accuracy.py rnn conv fuzz_conv` |
 
-| piece | where | effect | how to check |
-|---|---|---|---|
-| 1. dot2/dot4 instructions | `patches/llama-pr29427.diff` (rekk30) | pp512 (4B) 187 -> 670 t/s | `tests/ops.sh` |
-| 2. mat-vec kernel that writes its results at the end | `mmvq.cu` in `patches/llama-gfx1012.diff` | generation 54.6 -> 61.2 t/s | `tests/ops.sh` |
-| 3. prompt kernel without shared memory, Q4_K and Q6_K | `mmq-navi14.cu` | pp512 712 -> 1132 t/s | `tests/mmq.sh`, `tests/ops.sh` |
-| 4. attention kernel without shared memory | `fattn-navi14.cu` | pp2048 991 -> 1186 t/s | `tests/fa.sh`, `OP=FLASH_ATTN_EXT tests/ops.sh` |
-| 5. fewer attention blocks with few queries, padded heads | `fattn.cu` | 28/4 heads with 4096 tokens: 434 -> 59 us | `tests/fa.sh`, `tests/depth.sh` |
-| 6. reuse of the quantized input | `ggml-cuda.cu` | generation +1.8 % | `tests/mmq.sh` |
-| 7. navi21 Tensile logic for gfx1012, with int8 | fekoester's script + `patches/gfx1010-tuned-rocblas-i8.diff` | fp16 training up to 20 times faster | `tests/accuracy.py`, `tests/rocblas_i8.py` |
-| 8. MIOpen fixes for gfx101x | `patches/miopen-gfx1012.diff` (PelaGB17) | RNN, GRU and LSTM work | `tests/accuracy.py rnn conv fuzz_conv` |
+Each llama.cpp patch starts with what it does, why, and which other patches it needs. Applied in order, each step builds, passes the official tests and was measured with Qwen3-4B Q4_K_M (`logs/llama-stages.txt`).
+A good first step is patch 01: PR 29427 waits for gfx1011 support and a `test-backend-ops` log.
 
 State on 24 Dec 2026: llama.cpp 29427, rocm-libraries 17927, 17928 and 18065 and rocm-systems 11299 are open; rocm-libraries 17934 is merged.
 
 What a reviewer should know first:
-- Everything was tested on one card. Pieces 2 to 6 were measured on Navi 14 only.
+- Everything was tested on one card. The llama.cpp patches were measured on Navi 14 only.
 - Base commits: llama.cpp `1579b02545`, rocm-libraries `8faffed0`, gfx1010-tuned-rocblas `49834e93`.
 - llama.cpp asks contributors to disclose AI use and to understand each line they submit. That applies to this code too.
 
@@ -76,18 +79,20 @@ bf16 stays slow (input gradient of 3x3 with 320 channels: 96 ms, in fp16 1.1 ms)
 ## llama.cpp
 
 Tokens per second, median of 5 runs, ROCm and Vulkan in one session from the same commit: see the table in README.md (`logs/llama-before.txt`, `logs/llama-final.txt`).
-Generation with 4096 tokens already in the context (`logs/llama-depth.txt`), ROCm against Vulkan: 4B 51.3 and 48.1, 7B 39.1 and 36.0 t/s. Before piece 5 the 7B model was at 28.0 t/s here.
+Generation with 4096 tokens already in the context (`logs/llama-depth.txt`), ROCm against Vulkan: 4B 51.3 and 48.1, 7B 39.1 and 36.0 t/s. Before patch 07 the 7B model was at 28.0 t/s here.
 
 What gave the speed:
 1. dot2/dot4 instructions.
 2. `mul_mat_vec_q_walk` (generation): persistent thread groups keep the results and write them at the end. Even 148 writes per 218 MB matrix lower the memory read speed from 221 to 202 GB/s, and a write in each row lowers it to 177.
-3. `mmq-navi14.cu` (prompt): each thread keeps its own row of weights in registers, the input comes through the scalar path, LDS is not used.
+3. `mmq-navi14.cu` (prompt, Q4_K, Q5_K, Q6_K and Q8_0): each thread keeps its own row of weights in registers, the input comes through the scalar path, LDS is not used.
 4. `fattn-navi14.cu` (attention for prompts): the same idea, K through DPP8, V through the scalar path. 1.6 to 4 times faster.
 5. Attention for generation: fewer blocks, and one empty head when the head ratio is not a power of two. 28/4 heads (7B) with 4096 tokens: 434 -> 59 us, 40/8: 851 -> 111 us.
 6. Q, K and V have the same input, so it is quantized once.
 
-Checks of the final version, with a clean kernel log: `FLASH_ATTN_EXT` 4466/4466, `MUL_MAT` and `MUL_MAT_ID` 3944/3944, `tests/mmq.sh` 126 shapes against an exact computation (largest error 8.5e-8), `tests/fa.sh` 94 checks (largest 2.3e-5, limit 1e-4).
+Checks of the final version, with a clean kernel log: `FLASH_ATTN_EXT` 4466/4466, `MUL_MAT` and `MUL_MAT_ID` 3944/3944, `tests/mmq.sh` 252 shapes against an exact computation (largest error 9.3e-8), `tests/fa.sh` 94 checks (largest 2.3e-5, limit 1e-4).
 Perplexity old -> new: 4B 9.971 -> 9.965, 7B 6.397 -> 6.391. Endurance (`tests/tools/fa-stress.cpp`): over 215,000 repetitions, each result identical bit by bit.
+
+The Q8_0 kernel has one known slow case: 32 to 47 tokens with matrices of about 19000 rows (7B size) are up to 30 % slower than with the old kernel.
 
 A build for `gfx10-1-generic` gives wrong results in generation, also with the original `mmvq.cu` (177 of 2845 tests). This is an older llama.cpp fault. The new kernels are used only in builds for `gfx1012` (`GGML_HIP_GFX1012`).
 
@@ -128,6 +133,7 @@ Sampled every 50 ms while training the CNN:
 | pause at 78, continue at 68 (2 s average) | 76 C | 78 C | 91 C | 2 % |
 
 Spikes last about a third of a second, when the card draws the full 120 W. Pauses do not prevent them; the power limit is there for that.
+Prompt processing with Q8_0 is the hottest load so far, with spikes up to 93 C in kernel tests.
 The guard can be checked without load on the card: `python3 tests/gpu_guard_test.py`.
 
 ## Working on the kernels
@@ -135,4 +141,4 @@ The guard can be checked without load on the card: `python3 tests/gpu_guard_test
 `tests/tools/variant.sh` builds a trial library in seconds and `tests/ab.sh` compares it with the existing one. After a change run `tests/ops.sh` (also with `OP=FLASH_ATTN_EXT`), `tests/mmq.sh` and `tests/fa.sh`.
 The rest of `tests/tools/` are small probes for measuring the card.
 
-Ideas that were not tried: the prompt kernel for Q5_K and Q8_0, bf16 in PyTorch (the largest gap), fewer kernels per token (an estimated 1 to 3 %), a test of several hours.
+Ideas that were not tried: larger loads for Q5_K in generation (it is 6 % behind Vulkan, Q4_K and Q6_K have them in patch 03), bf16 in PyTorch (the largest gap), fewer kernels per token (an estimated 1 to 3 %), a test of several hours.

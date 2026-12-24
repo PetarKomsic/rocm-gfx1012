@@ -1,0 +1,105 @@
+Quantize a shared input only once
+
+The Q, K and V multiplications have the same input, so its quantized copy is kept until the input changes.
+Generation 62.5 -> 63.7 t/s. This one is not specific to Navi 14, but it was only tested there.
+Needs: nothing.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index b86dbbd..211f6c3 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1539,6 +1539,10 @@ struct ggml_backend_cuda_context {
+     ggml_cuda_pool & pool() {
+         return pool(device);
+     }
++
++    // src1 of the last MUL_MAT and its Q8_1 copy, the next ones often have the same src1 (e.g. Q, K and V)
++    const ggml_tensor * mm_src1 = nullptr;
++    std::unique_ptr<ggml_cuda_pool_alloc<char>> mm_src1_q8_1;
+ };
+ 
+ struct ggml_cuda_mm_fusion_args_host {
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index b9c5b33..c761b98 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -3391,6 +3391,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 stream_ctx.concurrent_events.clear();
+             }
+ 
++            int mm_src1_i = 0; // node that cuda_ctx->mm_src1 was set for
+             for (int i = 0; i < cgraph->n_nodes; i++) {
+                 ggml_tensor * node = cgraph->nodes[i];
+ #ifdef USE_CUDA_GRAPH
+@@ -3442,6 +3443,21 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {
++                    // the quantized copy of src1 is valid until src1 is changed in place
++                    const ggml_tensor * src1 = node->src[1];
++                    bool keep = src1 == cuda_ctx->mm_src1;
++                    for (int j = mm_src1_i; keep && j < i; ++j) {
++                        const ggml_tensor * n = cgraph->nodes[j];
++                        keep = !n->view_src || ggml_cuda_is_view_or_noop(n) || n->view_src != (src1->view_src ? src1->view_src : src1);
++                    }
++                    if (!keep) {
++                        cuda_ctx->mm_src1_q8_1.reset();
++                        cuda_ctx->mm_src1 = src1;
++                        mm_src1_i = i;
++                    }
++                }
++
+                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 if (nodes_to_skip != 0) {
+@@ -3481,6 +3497,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     try_launch_concurrent_event(node);
+                }
+             }
++
++            cuda_ctx->mm_src1_q8_1.reset();
++            cuda_ctx->mm_src1 = nullptr;
+         }
+ 
+ #ifdef USE_CUDA_GRAPH
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index b98daab..4ed160a 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1784,12 +1784,22 @@ void ggml_cuda_mul_mat_vec_q(
+     }
+ 
+     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+-    ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
+-    {
++    const bool share_src1 = src1 == ctx.mm_src1 && ctx.curr_stream_no == 0; // the other streams are not synchronized
++    ggml_cuda_pool_alloc<char> src1_q8_1_tmp(ctx.pool());
++    char * src1_q8_1 = share_src1 && ctx.mm_src1_q8_1 ? ctx.mm_src1_q8_1->get() : nullptr;
++    if (!src1_q8_1) {
++        const size_t size = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
++        if (share_src1) {
++            ctx.mm_src1_q8_1 = std::make_unique<ggml_cuda_pool_alloc<char>>(ctx.pool(), size);
++            src1_q8_1 = ctx.mm_src1_q8_1->get();
++        } else {
++            src1_q8_1 = src1_q8_1_tmp.alloc(size);
++        }
++
+         const int64_t s11 = src1->nb[1] / ts_src1;
+         const int64_t s12 = src1->nb[2] / ts_src1;
+         const int64_t s13 = src1->nb[3] / ts_src1;
+-        quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8_1.get(), ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
++        quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8_1, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+     }
+ 
+     const int64_t s01 = src0->nb[1] / ts_src0;
+@@ -1815,7 +1825,7 @@ void ggml_cuda_mul_mat_vec_q(
+     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+ 
+     mul_mat_vec_q_switch_type(
+-        src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
++        src0->data, src0->type, src1_q8_1, ids_d, fusion_local, dst_d, ne00,
+         ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
+         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+         ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);

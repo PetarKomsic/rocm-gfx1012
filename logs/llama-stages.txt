@@ -1,0 +1,20 @@
+Speed after each patch of patches/llama, in order. Tokens/s, average of 2 runs, -fa on. MUL_MAT: 2845/2845 after each patch. FLASH_ATTN_EXT: 4466/4466 after patches 1, 6, 7 and 8.
+patch  4B pp512  4B pp2048  4B tg64   7B tg32 at depth 4096
+0         187.8      130.4     51.6   (pp2048 and tg from llama-before.txt)
+1         669.6      618.9     55.5
+2         669.8      618.9     55.5
+3         670.0      619.2     62.6
+4         713.5      657.4     62.6
+5        1149.2     1007.0     62.6
+6        1277.0     1198.5     62.6   28.5
+7        1283.4     1197.7     62.5   39.3
+8        1285.8     1197.8     63.7   39.6
+
+Qwen3-4B requantized from Q4_K_M, only for speed. Tokens/s: stock ROCm (2 runs), before and after the new kernel (median of 3), Vulkan and this repo (3 runs)
+type    test     stock   before    after   Vulkan   this repo
+Q5_K_M  pp512    175.9    745.0   1228.1    549.9   1253.4
+Q5_K_M  pp2048   125.4    719.6   1158.3    496.0   1169.0
+Q5_K_M  tg        47.7                       55.9     52.4
+Q8_0    pp512    230.8    929.5   1269.9    652.8   1360.4
+Q8_0    pp2048   150.9    937.6   1246.0    578.4   1261.1
+Q8_0    tg        36.5                       39.6     40.7

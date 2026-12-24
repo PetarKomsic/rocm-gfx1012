@@ -1,0 +1,414 @@
+Prompt processing: matrix kernel without shared memory
+
+For Q4_K, Q5_K, Q6_K and Q8_0 with at least 32 columns. Each thread keeps its own row of weights in registers,
+the input comes through scalar registers. pp512 714 -> 1149 t/s, pp2048 657 -> 1007.
+Whole models before and after: Q5_K_M pp512 745 -> 1228, Q8_0 930 -> 1270 (with the attention patches in both).
+Needs: 01, 02.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/mmq-navi14.cu b/ggml/src/ggml-cuda/mmq-navi14.cu
+new file mode 100644
+index 0000000..e4551a1
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmq-navi14.cu
+@@ -0,0 +1,352 @@
++#include "mmq-navi14.cuh"
++
++#if defined(GGML_USE_HIP)
++
++// A warp multiplies 32 src0 rows with J src1 columns and keeps the sums in registers.
++// The src1 values are the same for all threads of a warp, so they go into scalar registers. There is no shared memory and no barrier.
++
++static constexpr int MMQ_NAVI14_NWARPS = 4; // warps per CUDA block, they share src1 in the scalar cache
++
++// 64 values of 4 src1 columns in 5 cache lines. Scalar loads that cross cache lines are up to 3 times slower.
++struct block_mmq_navi14 {
++    int8_t qs[4][64];
++    float  ds[4][4]; // per column: the scales of the first and second 32 values, then their sums
++};
++
++static_assert(sizeof(block_mmq_navi14) == 5*64, "wrong block_mmq_navi14 size");
++
++// swap_quarters: Q6_K packs the values i and i + 64 into one byte, Q4_K and Q5_K the values i and i + 32.
++template <bool swap_quarters>
++static __global__ void quantize_mmq_navi14(
++        const float * __restrict__ x, block_mmq_navi14 * __restrict__ y, const int64_t stride_col_x, const int ngroups_y) {
++    const int i = blockIdx.y*blockDim.x + threadIdx.x; // each thread has 4 values
++
++    const float4 xi = ((const float4 *) (x + blockIdx.x*stride_col_x))[i];
++
++    float amax = fmaxf(fmaxf(fabsf(xi.x), fabsf(xi.y)), fmaxf(fabsf(xi.z), fabsf(xi.w)));
++    amax = warp_reduce_max<8>(amax);
++
++    const float d_inv = 127.0f / amax;
++    const float d     = 1.0f / d_inv;
++    char4 q;
++    q.x = roundf(xi.x*d_inv);
++    q.y = roundf(xi.y*d_inv);
++    q.z = roundf(xi.z*d_inv);
++    q.w = roundf(xi.w*d_inv);
++    const int sum = warp_reduce_sum<8>(int(q.x) + int(q.y) + int(q.z) + int(q.w));
++
++    int quarter = (i/8) % 4; // of 128 values
++    if (swap_quarters && (quarter == 1 || quarter == 2)) {
++        quarter = 3 - quarter;
++    }
++    const int half = quarter % 2;
++
++    block_mmq_navi14 & by = y[(i/32*2 + quarter/2)*ngroups_y + blockIdx.x/4];
++    const int j = blockIdx.x % 4;
++
++    ((char4 *) by.qs[j])[8*half + i % 8] = q;
++    if (i % 8 == 0) {
++        by.ds[j][half + 0] = d;
++        by.ds[j][half + 2] = d*sum;
++    }
++}
++
++#if defined(__gfx1012__)
++typedef int mmq_navi14_int16 __attribute__((ext_vector_type(16), aligned(4)));
++
++// ptr must be the same for all threads of the warp
++static __device__ __forceinline__ mmq_navi14_int16 mmq_navi14_load_scalar(const void * ptr) {
++    return *(const __attribute__((address_space(4))) mmq_navi14_int16 *) (uintptr_t) ptr;
++}
++
++// Q6_K and Q8_0 blocks are only aligned to 2 bytes
++static __device__ __forceinline__ void mmq_navi14_load_int8(int * v, const void * ptr) {
++    int4 tmp[2];
++    __builtin_memcpy(&tmp[0], (const char *) ptr +  0, sizeof(int4));
++    __builtin_memcpy(&tmp[1], (const char *) ptr + 16, sizeof(int4));
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        v[4*i + 0] = tmp[i].x;
++        v[4*i + 1] = tmp[i].y;
++        v[4*i + 2] = tmp[i].z;
++        v[4*i + 3] = tmp[i].w;
++    }
++}
++
++// dot product of 4*n values, y0 is the first int of y
++template <int n>
++static __device__ __forceinline__ int mmq_navi14_dot(const int * x, const mmq_navi14_int16 & y, const int y0) {
++    int sum;
++    asm("v_dot4_i32_i8 %0, %1, %2, 0" : "=v"(sum) : "s"(y[y0]), "v"(x[0])); // the builtin needs an extra instruction for the 0
++#pragma unroll
++    for (int i = 1; i < n; ++i) {
++        sum = ggml_cuda_dp4a(y[y0 + i], x[i], sum);
++    }
++    return sum;
++}
++
++#endif // defined(__gfx1012__)
++
++template <ggml_type type> struct mmq_navi14_block;
++template <> struct mmq_navi14_block<GGML_TYPE_Q4_K> { typedef block_q4_K t; };
++template <> struct mmq_navi14_block<GGML_TYPE_Q5_K> { typedef block_q5_K t; };
++template <> struct mmq_navi14_block<GGML_TYPE_Q6_K> { typedef block_q6_K t; };
++template <> struct mmq_navi14_block<GGML_TYPE_Q8_0> { typedef block_q8_0 t; };
++
++template <ggml_type type, int J>
++__launch_bounds__(MMQ_NAVI14_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void mul_mat_q_navi14(
++        const char * __restrict__ x, const block_mmq_navi14 * __restrict__ y, float * __restrict__ dst, const int nblocks_x, const int nrows_x,
++        const int ncols_dst, const int ngroups_y, const int64_t stride_row_x, const int64_t stride_col_dst) {
++#if defined(__gfx1012__)
++    typedef typename mmq_navi14_block<type>::t block_x;
++
++    constexpr bool has_min = type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K;
++
++    const int i = (blockIdx.y*MMQ_NAVI14_NWARPS + threadIdx.y)*ggml_cuda_get_physical_warp_size() + threadIdx.x;
++
++    const block_x * bx = (const block_x *) (x + min(i, nrows_x - 1)*stride_row_x);
++
++    float sum[J] = {0.0f};
++    int prefetch = 0;
++
++    for (int ib = 0; ib < nblocks_x; ++ib, bx += QK_K/ggml_cuda_type_traits<type>::qk) {
++        uint4 head; // Q4_K and Q5_K: scale, min and the packed 6 bit scales and mins
++        float d    = 0.0f;
++        float dmin = 0.0f;
++        if constexpr (has_min) {
++            head = *(const uint4 *) bx;
++            const float2 dm = __half22float2(bx->dm);
++            d    =  dm.x;
++            dmin = -dm.y;
++        } else if constexpr (type == GGML_TYPE_Q6_K) {
++            d = 0.25f*__half2float(bx->d); // the weights are multiplied by 4 below
++        }
++
++#pragma unroll 1
++        for (int k = 0; k < 4; ++k) { // 64 values
++            int x0[8]; // first 32 values
++            int x1[8]; // second 32 values
++
++            float d0 = 0.0f, d1 = 0.0f, m0 = 0.0f, m1 = 0.0f; // scales and mins per 32 values
++            int   s[4] = {0, 0, 0, 0};                        // Q6_K scales, one per 16 values
++
++            if constexpr (has_min) {
++                int ql[8];
++                mmq_navi14_load_int8(ql, bx->qs + 32*k);
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    x0[l] =  ql[l]       & 0x0F0F0F0F;
++                    x1[l] = (ql[l] >> 4) & 0x0F0F0F0F;
++                }
++                if constexpr (type == GGML_TYPE_Q5_K) {
++                    int qh[8];
++                    mmq_navi14_load_int8(qh, bx->qh);
++#pragma unroll
++                    for (int l = 0; l < 8; ++l) {
++                        const int h = qh[l] >> (2*k);
++                        x0[l] |= (h << 4) & 0x10101010;
++                        x1[l] |= (h << 3) & 0x10101010;
++                    }
++                }
++
++                const uint32_t h0 = head.y >> (16*(k % 2));
++                const uint32_t h1 = head.z >> (16*(k % 2));
++                const uint32_t h2 = head.w >> (16*(k % 2));
++                const uint32_t s6 = k < 2 ? h0 & 0x3F3F : ( h2       & 0x0F0F) | ((h0 & 0xC0C0) >> 2);
++                const uint32_t m6 = k < 2 ? h1 & 0x3F3F : ((h2 >> 4) & 0x0F0F) | ((h1 & 0xC0C0) >> 2);
++                d0 = d*(s6 & 0xFF);
++                d1 = d*((s6 >> 8) & 0xFF);
++                m0 = dmin*(m6 & 0xFF);
++                m1 = dmin*((m6 >> 8) & 0xFF);
++            } else if constexpr (type == GGML_TYPE_Q8_0) {
++                mmq_navi14_load_int8(x0, bx[2*k + 0].qs);
++                mmq_navi14_load_int8(x1, bx[2*k + 1].qs);
++                d0 = __half2float(bx[2*k + 0].d);
++                d1 = __half2float(bx[2*k + 1].d);
++            } else {
++                int ql[8];
++                int qh[8];
++                mmq_navi14_load_int8(ql, bx->ql + 32*k);
++                mmq_navi14_load_int8(qh, bx->qh + 32*(k/2));
++                const int kq = 2*(k % 2);
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    // 4*(q - 32) is a simple xor, q - 32 needs more instructions
++                    x0[l] = ((ql[l] << 2) & 0x3C3C3C3C) ^ ((qh[l] << (6 - kq)) & 0xC0C0C0C0) ^ 0x80808080;
++                    x1[l] = ((ql[l] >> 2) & 0x3C3C3C3C) ^ ((qh[l] << (2 - kq)) & 0xC0C0C0C0) ^ 0x80808080;
++                }
++
++                const int8_t * scales = bx->scales + 8*(k/2) + kq;
++                s[0] = scales[0];
++                s[1] = scales[1];
++                s[2] = scales[4];
++                s[3] = scales[5];
++            }
++
++            const block_mmq_navi14 * by = y + (4*ib + k)*ngroups_y + blockIdx.x*(J/4);
++
++            // each thread loads one cache line of the next 64 values, this hides most of the latency of the scalar loads
++            asm volatile("" :: "v"(prefetch));
++            const block_mmq_navi14 * by_next = 4*ib + k + 1 < 4*nblocks_x ? by + ngroups_y : by;
++            const int line = min(threadIdx.y*ggml_cuda_get_physical_warp_size() + threadIdx.x, J/4*5 - 1);
++            prefetch = *(const int *) ((const char *) by_next + 64*line);
++
++#pragma unroll
++            for (int jg = 0; jg < J/4; ++jg) {
++                mmq_navi14_int16 yq[4];
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    yq[j] = mmq_navi14_load_scalar(by[jg].qs[j]);
++                }
++                const mmq_navi14_int16 yds = mmq_navi14_load_scalar(by[jg].ds);
++
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const float yd0 = __int_as_float(yds[4*j + 0]);
++                    const float yd1 = __int_as_float(yds[4*j + 1]);
++
++                    if constexpr (type != GGML_TYPE_Q6_K) {
++                        sum[4*jg + j] += yd0*(d0*mmq_navi14_dot<8>(x0, yq[j], 0));
++                        sum[4*jg + j] += yd1*(d1*mmq_navi14_dot<8>(x1, yq[j], 8));
++                        if constexpr (has_min) {
++                            sum[4*jg + j] += __int_as_float(yds[4*j + 2])*m0;
++                            sum[4*jg + j] += __int_as_float(yds[4*j + 3])*m1;
++                        }
++                    } else {
++                        const int t0 = __mul24(mmq_navi14_dot<4>(x0, yq[j], 0), s[0]) + __mul24(mmq_navi14_dot<4>(x0 + 4, yq[j],  4), s[1]);
++                        const int t1 = __mul24(mmq_navi14_dot<4>(x1, yq[j], 8), s[2]) + __mul24(mmq_navi14_dot<4>(x1 + 4, yq[j], 12), s[3]);
++                        // sum += t*d, without the asm the compiler vectorizes the sums of neighboring columns and runs out of registers
++                        const float t = yd0*t0 + yd1*t1;
++                        asm("v_fmac_f32 %0, %1, %2" : "+v"(sum[4*jg + j]) : "v"(t), "v"(d));
++                    }
++                }
++                __builtin_amdgcn_sched_barrier(0); // keeps the loads next to their use, there are only 106 scalar registers
++            }
++        }
++    }
++
++    if (i >= nrows_x) {
++        return;
++    }
++
++    dst += i;
++#pragma unroll
++    for (int j = 0; j < J; ++j) {
++        const int col = blockIdx.x*J + j;
++        if (col < ncols_dst) {
++            dst[col*stride_col_dst] = sum[j];
++        }
++    }
++#else
++    GGML_UNUSED_VARS(x, y, dst, nblocks_x, nrows_x, ncols_dst, ngroups_y, stride_row_x, stride_col_dst);
++    NO_DEVICE_CODE;
++#endif // defined(__gfx1012__)
++}
++
++// Number of src1 columns per tile, tuned on RX 5500 XT. Small tiles give more waves, large tiles read the weights less often.
++static int mmq_navi14_get_J(const ggml_tensor * src0, const int64_t ncols, const int64_t nrows_block) {
++    const int64_t nblocks32 = (src0->ne[1] + nrows_block - 1)/nrows_block * (ncols/32); // CUDA blocks for J = 32
++
++    bool use_64; // if there are enough blocks
++    int  min_32; // min. nblocks32 for J = 32
++    switch (src0->type) {
++        case GGML_TYPE_Q6_K:
++            use_64 = true;
++            min_32 = 28;
++            break;
++        case GGML_TYPE_Q8_0:
++            use_64 = ggml_nbytes(src0) > 16*1024*1024 || nblocks32 >= 190;
++            min_32 = 40;
++            break;
++        default:
++            use_64 = src0->nb[1] > 8192;
++            min_32 = 64;
++            break;
++    }
++
++    if (nblocks32 >= 70 && use_64) {
++        return 64;
++    }
++    return nblocks32 >= min_32 ? 32 : 16;
++}
++
++template <ggml_type type>
++static void mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const int     warp_size      = ggml_cuda_info().devices[ctx.device].warp_size;
++    const int     nblocks_x      = src0->ne[0]/QK_K;
++    const int     nrows          = src0->ne[1];
++    const int     nrows_block    = MMQ_NAVI14_NWARPS*warp_size;
++    const int     ncols          = src1->ne[1];
++    const int64_t stride_col_dst = dst->nb[1]/sizeof(float);
++    cudaStream_t  stream         = ctx.stream();
++
++    // tiles with J columns, then one smaller tile if the other columns fit into it
++    const int J = mmq_navi14_get_J(src0, ncols, nrows_block);
++    int ncols_rest = ncols % J;
++    int J_rest     = 16;
++    while (J_rest < ncols_rest) {
++        J_rest *= 2;
++    }
++    if (J_rest == J) {
++        ncols_rest = 0;
++    }
++    const int ncols_full = ncols - ncols_rest;
++
++    const int ngroups_y = (GGML_PAD(ncols_full, J) + J_rest)/4;
++    ggml_cuda_pool_alloc<block_mmq_navi14> y(ctx.pool(), size_t(4)*nblocks_x*ngroups_y);
++
++    ggml_cuda_kernel_launch(quantize_mmq_navi14<type == GGML_TYPE_Q6_K>, ggml_cuda_kernel_launch_params(dim3(ncols, nblocks_x), dim3(QK_K/4), 0, stream),
++        (const float *) src1->data, y.get(), int64_t(src1->nb[1]/sizeof(float)), ngroups_y);
++
++    auto launch = [&](const int J, const int col0, const int ncols_dst) {
++        const auto kernel = J == 16 ? mul_mat_q_navi14<type, 16> : J == 32 ? mul_mat_q_navi14<type, 32> : mul_mat_q_navi14<type, 64>;
++        const dim3 block_nums((ncols_dst + J - 1)/J, (nrows + nrows_block - 1)/nrows_block);
++        const dim3 block_dims(warp_size, MMQ_NAVI14_NWARPS);
++        ggml_cuda_kernel_launch(kernel, ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream),
++            (const char *) src0->data, y.get() + col0/4, (float *) dst->data + col0*stride_col_dst,
++            nblocks_x, nrows, ncols_dst, ngroups_y, int64_t(src0->nb[1]), stride_col_dst);
++    };
++
++    if (ncols_full > 0) {
++        launch(J, 0, ncols_full);
++    }
++    if (ncols_rest > 0) {
++        launch(J_rest, ncols_full, ncols_rest);
++    }
++}
++
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    // the few waves of smaller batches wait for memory most of the time
++    if (src1->ne[1] < 32 || src1->type != GGML_TYPE_F32 || !ggml_is_matrix(src0) || !ggml_is_matrix(src1)) {
++        return false;
++    }
++    if (src0->ne[0] % QK_K != 0) { // possible with Q8_0
++        return false;
++    }
++    switch (src0->type) {
++        case GGML_TYPE_Q4_K:
++            mul_mat_q_navi14<GGML_TYPE_Q4_K>(ctx, src0, src1, dst);
++            return true;
++        case GGML_TYPE_Q5_K:
++            mul_mat_q_navi14<GGML_TYPE_Q5_K>(ctx, src0, src1, dst);
++            return true;
++        case GGML_TYPE_Q6_K:
++            mul_mat_q_navi14<GGML_TYPE_Q6_K>(ctx, src0, src1, dst);
++            return true;
++        case GGML_TYPE_Q8_0:
++            mul_mat_q_navi14<GGML_TYPE_Q8_0>(ctx, src0, src1, dst);
++            return true;
++        default:
++            return false;
++    }
++}
++
++#else // defined(GGML_USE_HIP)
++
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    GGML_UNUSED_VARS(ctx, src0, src1, dst);
++    return false;
++}
++
++#endif // defined(GGML_USE_HIP)
+diff --git a/ggml/src/ggml-cuda/mmq-navi14.cuh b/ggml/src/ggml-cuda/mmq-navi14.cuh
+new file mode 100644
+index 0000000..3e8c993
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmq-navi14.cuh
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "common.cuh"
++
++// MMQ for RX 5500 XT. Returns false without any work if the tensors are not supported.
++bool ggml_cuda_mul_mat_q_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index e58c2fc..bd9b194 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -1,5 +1,6 @@
+ #include "common.cuh"
+ #include "mmq.cuh"
++#include "mmq-navi14.cuh"
+ #include "quantize.cuh"
+ #include "mmid.cuh"
+ 
+@@ -174,6 +175,10 @@ void ggml_cuda_mul_mat_q(
+     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
+ 
++    if (!ids && !fusion && ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_NAVI14 && ggml_cuda_mul_mat_q_navi14(ctx, src0, src1, dst)) {
++        return;
++    }
++
+     // Fused gate/up/GLU: src0 is the up weight, dst the GLU output.
+     // Fused scale (no gate): dst is the MUL_MAT whose attached weight scale is applied.
+     const ggml_tensor * gate = fusion ? fusion->gate : nullptr;
+diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
+index 2b672b6..a5d5166 100644
+--- a/ggml/src/ggml-hip/CMakeLists.txt
++++ b/ggml/src/ggml-hip/CMakeLists.txt
+@@ -66,6 +66,9 @@ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ file(GLOB   SRCS "../ggml-cuda/template-instances/mmf*.cu")
+ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ 
++# by default the compiler puts dependent dot products next to each other
++set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda/mmq-navi14.cu PROPERTIES COMPILE_OPTIONS "-mllvm;-amdgpu-sched-strategy=max-ilp")
++
+ ggml_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda SRCS)
+ list(APPEND GGML_SOURCES_ROCM ${SRCS})
+ 

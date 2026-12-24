@@ -5,7 +5,7 @@
 #   ./run.sh python script.py [options]       PyTorch (the device is "cuda")
 P=$(cd "$(dirname "$0")" && pwd); cmd=$1; shift
 if [ -n "$cmd" ] && [ -z "$GPU_LOCKED" ]; then   # several heavy programs at once have hung the card and killed the desktop
-    exec 9> /tmp/gpu-test.lock
+    exec 9> "${XDG_RUNTIME_DIR:-/tmp}/gpu-test.lock"
     flock -n 9 || { echo "The card is busy: another test or model is running. Stop it, or put GPU_LOCKED=1 before the command to run both anyway."; exit 1; }
 fi
 unset HSA_OVERRIDE_GFX_VERSION   # with an override the card reports another chip (e.g. gfx1010) and kernels fail to load

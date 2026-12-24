@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shows what is using the card now (read only). Run it before a measurement.
-D=$(dirname "$(grep -ls 0x7340 /sys/class/drm/card*/device/device | head -1)"); H=$(ls -d "$D"/hwmon/hwmon* | head -1)
+D=$(dirname "$(grep -lsE '^0x(7340|7341|7347|734f)$' /sys/class/drm/card?/device/device | head -1)"); H=$(ls -d "$D"/hwmon/hwmon* | head -1)
 snap() { for p in /proc/[0-9]*; do for f in "$p"/fdinfo/*; do awk -v P="${p#/proc/}" '/^drm-client-id/{c=$2} /^drm-engine-(gfx|compute|dec|enc)/{t+=$2} END{if(c!="")printf "%s %s %.0f\n",c,P,t}' "$f" 2>/dev/null; done; done | sort -u -k1,1; }
 a=$(snap); sleep 3; b=$(snap)
 echo "busy $(cat "$D/gpu_busy_percent")%  VRAM $(( $(cat "$D/mem_info_vram_used")/1048576 )) MB  $(( $(cat "$H/temp1_input")/1000 )) C  sclk $(grep -h '\*' "$D/pp_dpm_sclk" | tr -d '\n')  mclk $(grep -h '\*' "$D/pp_dpm_mclk")"

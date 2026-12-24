@@ -1,0 +1,51 @@
+Give Navi 14 its own device id
+
+No change in speed. The next patches use it to choose their kernels.
+A build for gfx10-1-generic also runs on Navi 14 but does not contain these kernels, so there the card stays a plain RDNA1 device.
+Needs: nothing.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 19f0b21..b86dbbd 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -79,6 +79,7 @@
+ 
+ // RDNA removes MFMA, dp4a, xnack, acc registers, wave size is 32
+ #define GGML_CUDA_CC_RDNA1      (GGML_CUDA_CC_OFFSET_AMD + 0x1010) // RX 5000
++#define GGML_CUDA_CC_NAVI14     (GGML_CUDA_CC_OFFSET_AMD + 0x1012) // RX 5500
+ #define GGML_CUDA_CC_RDNA2      (GGML_CUDA_CC_OFFSET_AMD + 0x1030) // RX 6000, minimum for dp4a
+ #define GGML_CUDA_CC_RDNA3      (GGML_CUDA_CC_OFFSET_AMD + 0x1100) // RX 7000, minimum for WMMA
+ #define GGML_CUDA_CC_RDNA3_5    (GGML_CUDA_CC_OFFSET_AMD + 0x1150) // AI 370, AI Max 395 laptops.
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fbac41f..b9c5b33 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -428,6 +428,12 @@ static ggml_cuda_device_info ggml_cuda_init() {
+                 info.devices[id].cc += prop.minor * 0x10;
+             }
+         }
++#if !defined(GGML_HIP_GFX1012)
++        // a build for gfx10-1-generic also runs on Navi 14 but has no kernels for it
++        if (info.devices[id].cc == GGML_CUDA_CC_NAVI14) {
++            info.devices[id].cc = GGML_CUDA_CC_RDNA1;
++        }
++#endif // !defined(GGML_HIP_GFX1012)
+         GGML_LOG_INFO("  Device %d: %s, %s (0x%x), VMM: %s, Wave Size: %d, VRAM: %zu MiB\n",
+                       id, prop.name, prop.gcnArchName, info.devices[id].cc & 0xffff,
+                       device_vmm ? "yes" : "no", prop.warpSize,
+diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
+index 7d9b71d..2b672b6 100644
+--- a/ggml/src/ggml-hip/CMakeLists.txt
++++ b/ggml/src/ggml-hip/CMakeLists.txt
+@@ -81,6 +81,10 @@ endif()
+ 
+ add_compile_definitions(GGML_USE_HIP)
+ 
++if ("${CMAKE_HIP_ARCHITECTURES};${GPU_TARGETS};${AMDGPU_TARGETS}" MATCHES "gfx1012")
++    add_compile_definitions(GGML_HIP_GFX1012)
++endif()
++
+ if (GGML_CUDA_FORCE_MMQ)
+     add_compile_definitions(GGML_CUDA_FORCE_MMQ)
+ endif()

@@ -1,0 +1,290 @@
+Matrix-vector product: write the results at the end
+
+Even a few writes between the weight reads cost up to 20 % of the memory bandwidth on Navi 14.
+Here each warp walks over many rows and writes all of its results at the end. Q4_K and Q6_K also get larger loads.
+Generation 55.5 -> 62.6 t/s.
+Needs: 01, 02.
+Base: llama.cpp 1579b02545. Written with Claude (Anthropic), except where noted. Measured on one RX 5500 XT 8 GB with Qwen3-4B Q4_K_M.
+
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 5a4a610..b98daab 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1125,6 +1125,125 @@ static __global__ void mul_mat_vec_q_moe(
+     }
+ }
+ 
++#if defined(GGML_USE_HIP)
++#define MMVQ_WALK_MAX_RESULTS 512
++
++// Each warp walks over many rows and writes all of its results at the end.
++// On Navi 14 even a few dst writes between the weight reads cost up to 20 % of the memory bandwidth.
++template <ggml_type type, bool has_fusion>
++__launch_bounds__(ggml_cuda_get_physical_warp_size(), 1)
++static __global__ void mul_mat_vec_q_walk(
++        const void * vx_ptr, const void * vy_ptr, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
++        const uint32_t ncols_x, const uint32_t nrows_x, const uint3 nchannels_y, const uint32_t stride_row_x,
++        const uint3 channel_ratio, const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
++        const uint3 sample_ratio, const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst) {
++    const void * GGML_CUDA_RESTRICT vx  = vx_ptr;
++    const void * GGML_CUDA_RESTRICT vy  = vy_ptr;
++    float      * GGML_CUDA_RESTRICT dst = dst_ptr;
++
++    constexpr int qk              = ggml_cuda_type_traits<type>::qk;
++    constexpr int qi              = ggml_cuda_type_traits<type>::qi;
++    constexpr int vdr             = get_vdr_mmvq(type);
++    constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
++    constexpr int blocks_per_iter = vdr * warp_size / qi;
++
++    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
++
++    const int blocks_per_row_x = ncols_x / qk;
++    const int kqs              = vdr * (threadIdx.x % (qi/vdr));
++
++    const uint32_t channel_dst  = blockIdx.y;
++    const uint32_t channel_x    = ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
++    const uint32_t channel_y    = ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
++    const uint32_t channel_bias = ids ? channel_x : channel_dst;
++    const uint32_t sample_dst   = blockIdx.z;
++    const uint32_t sample_x     = fastdiv(sample_dst, sample_ratio);
++
++    const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_dst*stride_sample_y + channel_y*stride_channel_y;
++
++    const void  * vgate     = has_fusion ? fusion.gate : nullptr;
++    const float * x_bias    = has_fusion ? (const float *) fusion.x_bias : nullptr;
++    const float * gate_bias = has_fusion && vgate ? (const float *) fusion.gate_bias : nullptr;
++
++    dst += sample_dst*stride_sample_dst + channel_dst*stride_channel_dst;
++    if (x_bias) {
++        x_bias += sample_dst*stride_sample_dst + channel_bias*stride_channel_dst;
++    }
++    if (gate_bias) {
++        gate_bias += sample_dst*stride_sample_dst + channel_bias*stride_channel_dst;
++    }
++
++    __shared__ float results[MMVQ_WALK_MAX_RESULTS];
++    uint32_t nresults  = 0;
++    uint32_t row_first = blockIdx.x; // row of results[0]
++
++    for (uint32_t row = blockIdx.x; row < nrows_x; row += gridDim.x) {
++        const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row*stride_row_x;
++
++        float sum      = 0.0f;
++        float sum_gate = 0.0f;
++        for (int kbx = threadIdx.x / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
++            const block_q8_1 * y_kbx = y + kbx * (qk/QK8_1);
++            sum += vec_dot_q_cuda(vx, y_kbx, kbx_offset + kbx, kqs);
++            if constexpr (has_fusion) {
++                if (vgate) {
++                    sum_gate += vec_dot_q_cuda(vgate, y_kbx, kbx_offset + kbx, kqs);
++                }
++            }
++        }
++
++        sum = warp_reduce_sum<warp_size, true>(sum);
++        if constexpr (has_fusion) {
++            if (vgate) {
++                sum_gate = warp_reduce_sum<warp_size, true>(sum_gate);
++            }
++        }
++
++        if (threadIdx.x == 0) {
++            if constexpr (has_fusion) {
++                if (x_bias) {
++                    sum += x_bias[row];
++                }
++                if (vgate) {
++                    if (gate_bias) {
++                        sum_gate += gate_bias[row];
++                    }
++                    switch (fusion.glu_op) {
++                        case GGML_GLU_OP_SWIGLU:
++                            sum *= ggml_cuda_op_silu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_GEGLU:
++                            sum *= ggml_cuda_op_gelu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_OAI:
++                            sum = ggml_cuda_op_swiglu_oai_single(sum_gate, sum);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_CLAMP:
++                            sum = ggml_cuda_op_swiglu_clamp_single(sum_gate, sum, fusion.glu_limit);
++                            break;
++                        default:
++                            sum *= sum_gate;
++                            break;
++                    }
++                }
++            }
++            results[nresults] = sum;
++        }
++        ++nresults;
++
++        if (nresults == MMVQ_WALK_MAX_RESULTS || row + gridDim.x >= nrows_x) {
++            __syncthreads();
++            for (uint32_t i = threadIdx.x; i < nresults; i += warp_size) {
++                dst[row_first + i*gridDim.x] = results[i];
++            }
++            __syncthreads();
++            nresults  = 0;
++            row_first = row + gridDim.x;
++        }
++    }
++}
++#endif // defined(GGML_USE_HIP)
++
+ template<ggml_type type>
+ static std::pair<dim3, dim3> calc_launch_params(
+         const int ncols_dst, const int nrows_x, const int nchannels_dst, const int nsamples_or_ntokens,
+@@ -1307,6 +1426,29 @@ static void mul_mat_vec_q_switch_ncols_dst(
+             // static, else MSVC lambda capture breaks the constexpr uses below
+             static constexpr int c_ncols_dst = 1;
+ 
++#if defined(GGML_USE_HIP)
++            // no support for shared experts and for the extra scales of NVFP4
++            if (cc == GGML_CUDA_CC_NAVI14 && type != GGML_TYPE_NVFP4 && fusion.shared_up == nullptr) {
++                // tuned on RX 5500 XT, nsm counts WGPs
++                const int nwarps_total = 36 * ggml_cuda_info().devices[device].nsm;
++                const int nwarps_x     = std::min(nrows_x, std::max(1, nwarps_total / (nchannels_dst*nsamples_dst)));
++                const ggml_cuda_kernel_launch_params launch_params(dim3(nwarps_x, nchannels_dst, nsamples_dst), dim3(warp_size), 0, stream);
++
++                const auto launch = [&](auto has_fusion_tag) {
++                    ggml_cuda_kernel_launch(mul_mat_vec_q_walk<type, decltype(has_fusion_tag)::value>, launch_params,
++                        vx, vy, ids, fusion, dst, ncols_x, nrows_x, nchannels_y_fd, stride_row_x,
++                        channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
++                        sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst);
++                };
++                if (fusion.gate != nullptr || fusion.x_bias != nullptr) {
++                    launch(std::true_type{});
++                } else {
++                    launch(std::false_type{});
++                }
++                return;
++            }
++#endif // defined(GGML_USE_HIP)
++
+             // Tag types keep the flags compile-time, so __launch_bounds__ matches what is launched.
+             const auto launch = [&](auto small_k_tag, auto halve_iters_tag) {
+                 constexpr bool c_small_k = decltype(small_k_tag)::value;
+diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
+index d5ff93b..9fc6395 100644
+--- a/ggml/src/ggml-cuda/vecdotq.cuh
++++ b/ggml/src/ggml-cuda/vecdotq.cuh
+@@ -502,7 +502,11 @@ static __device__ __forceinline__ float vec_dot_q3_K_q8_1_impl_mmq(
+     return d3*d8 * sumi;
+ }
+ 
++#if defined(__gfx1012__)
++#define VDR_Q4_K_Q8_1_MMVQ 4
++#else
+ #define VDR_Q4_K_Q8_1_MMVQ 2
++#endif // defined(__gfx1012__)
+ #define VDR_Q4_K_Q8_1_MMQ  8
+ 
+ // contiguous v/x values
+@@ -621,7 +625,11 @@ static __device__ __forceinline__ float vec_dot_q5_K_q8_1_impl_mmq(
+     return dm4f.x*sumf_d - dm4f.y*sumf_m;
+ }
+ 
++#if defined(__gfx1012__)
++#define VDR_Q6_K_Q8_1_MMVQ 4
++#else
+ #define VDR_Q6_K_Q8_1_MMVQ 2
++#endif // defined(__gfx1012__)
+ #define VDR_Q6_K_Q8_1_MMQ  8
+ 
+ // contiguous v/x values
+@@ -975,6 +983,41 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
+ 
+     const block_q4_K * bq4_K = (const block_q4_K *) vbq + kbx;
+ 
++#if defined(__gfx1012__)
++    // ALU-bound with smaller loads: each thread takes one 16 byte half of 2 sub-blocks and applies the min of one of them
++    const int j    = iqs / 8;
++    const int half = (iqs / 4) % 2;
++
++    const block_q8_1 * bq8 = bq8_1 + 2*j;
++    const int        * v   = (const int *) bq4_K->qs + iqs;
++    const int        * u0  = (const int *) bq8[0].qs + 4*half;
++    const int        * u1  = (const int *) bq8[1].qs + 4*half;
++
++    int sumi0 = 0;
++    int sumi1 = 0;
++#pragma unroll
++    for (int i = 0; i < VDR_Q4_K_Q8_1_MMVQ; ++i) {
++        sumi0 = ggml_cuda_dp4a( v[i]       & 0x0F0F0F0F, u0[i], sumi0);
++        sumi1 = ggml_cuda_dp4a((v[i] >> 4) & 0x0F0F0F0F, u1[i], sumi1);
++    }
++
++    const uint32_t * scales = (const uint32_t *) bq4_K->scales;
++    const uint32_t s0 = scales[0] >> (16*(j % 2));
++    const uint32_t s1 = scales[1] >> (16*(j % 2));
++    const uint32_t s2 = scales[2] >> (16*(j % 2));
++
++    // branchless, a branch here splits the loads in 2 dependent groups
++    const uint32_t hi = -(uint32_t) (j >= 2);
++    const uint32_t sc = (s0 & 0x3F3F & ~hi) | ((( s2       & 0x0F0F) | ((s0 & 0xC0C0) >> 2)) & hi);
++    const uint32_t m  = (s1 & 0x3F3F & ~hi) | ((((s2 >> 4) & 0x0F0F) | ((s1 & 0xC0C0) >> 2)) & hi);
++
++    const float2 dm    = __half22float2(bq4_K->dm);
++    const float  sumf0 = __low2float(bq8[0].ds) * ((float) (sc & 0xFF)        * sumi0);
++    const float  sumf1 = __low2float(bq8[1].ds) * ((float) ((sc >> 8) & 0xFF) * sumi1);
++    const float  sumfm = __high2float(half ? bq8[1].ds : bq8[0].ds) * ((m >> (8*half)) & 0xFF);
++
++    return dm.x*(sumf0 + sumf1) - dm.y*sumfm;
++#else
+     int    v[2];
+     int    u[2*QR4_K];
+     float d8[QR4_K];
+@@ -1018,6 +1061,7 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
+     }
+ 
+     return vec_dot_q4_K_q8_1_impl_vmmq(v, u, sc, m, bq4_K->dm, d8);
++#endif // defined(__gfx1012__)
+ }
+ 
+ static __device__ __forceinline__ float vec_dot_q5_K_q8_1(
+@@ -1076,6 +1120,35 @@ static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
+ 
+     const block_q6_K * bq6_K = (const block_q6_K *) vbq + kbx;
+ 
++#if defined(__gfx1012__)
++    // ALU-bound with smaller loads: each thread takes 16 bytes of ql, each nibble of them is one sub-block with its own scale
++    const int half = iqs / 16;
++    const int sub  = (iqs / 8) % 2;
++    const int part = (iqs / 4) % 2;
++
++    const block_q8_1 * bq8 = bq8_1 + 4*half + sub;
++    const int        * u0  = (const int *) bq8[0].qs + 4*part;
++    const int        * u1  = (const int *) bq8[2].qs + 4*part;
++
++    int sumi0 = 0;
++    int sumi1 = 0;
++#pragma unroll
++    for (int i = 0; i < VDR_Q6_K_Q8_1_MMVQ; ++i) {
++        const int vl = get_int_b2(bq6_K->ql, iqs + i);
++        const int vh = get_int_b2(bq6_K->qh, 8*half + 4*part + i) >> (2*sub);
++
++        sumi0 = ggml_cuda_dp4a((vl & 0x0F0F0F0F) | ((vh << 4) & 0x30303030), u0[i], sumi0);
++        sumi0 = ggml_cuda_dp4a(0xE0E0E0E0, u0[i], sumi0);
++        sumi1 = ggml_cuda_dp4a(((vl >> 4) & 0x0F0F0F0F) | (vh & 0x30303030), u1[i], sumi1);
++        sumi1 = ggml_cuda_dp4a(0xE0E0E0E0, u1[i], sumi1);
++    }
++
++    const int8_t * scales = bq6_K->scales + 8*half + 2*sub + part;
++    const float    sumf0  = __low2float(bq8[0].ds) * ((float) scales[0] * sumi0);
++    const float    sumf1  = __low2float(bq8[2].ds) * ((float) scales[4] * sumi1);
++
++    return __half2float(bq6_K->d) * (sumf0 + sumf1);
++#else
+     const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/4);
+     const int scale_offset = (QI6_K/4) * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/8);
+     const int vh_shift = 2 * ((iqs % (QI6_K/2)) / (QI6_K/4));
+@@ -1103,6 +1176,7 @@ static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
+     }
+ 
+     return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, bq6_K->d, d8);
++#endif // defined(__gfx1012__)
+ }
+ 
+ #define VDR_IQ2_XXS_Q8_1_MMVQ 2

@@ -44,7 +44,7 @@ step() { # step NAME "description" function
 fetch() { # fetch FOLDER URL COMMIT PATCH [part of the repository]
     rm -rf "$1"; git clone -q --filter=blob:none --no-checkout "$2" "$1"
     [ -z "${5:-}" ] || git -C "$1" sparse-checkout set --no-cone "$5"
-    git -C "$1" checkout -q "$3"; git -C "$1" apply "$P/patches/$4"
+    git -C "$1" checkout -q "$3"; git -C "$1" apply "$P"/patches/$4   # $4 can be a glob
 }
 
 pytorch() {
@@ -57,10 +57,11 @@ rocm() { R=$(echo "$P"/.venv/lib/python3*/site-packages/_rocm_sdk_devel); [ -d "
 rocblas() {
     fetch src/gfx1010-tuned-rocblas https://github.com/fekoester/gfx1010-tuned-rocblas 49834e93ae33ed05ddd5e5248ab66ed2b353caf0 gfx1010-tuned-rocblas-i8.diff
     PYTHON=$P/.venv/bin/python ARCH=gfx1012 OUT=$P/out/rocblas-gfx1012 JOBS=$JOBS nice -n 10 src/gfx1010-tuned-rocblas/scripts/build.sh
+    rm -rf src/gfx1010-tuned-rocblas/_build   # 1.6 GB of intermediate files
 }
 llama() {
     rocm
-    fetch src/llama-gfx1012 https://github.com/ggml-org/llama.cpp 1579b02545274244eb159d204218d8dfab37baf0 llama-gfx1012.diff
+    fetch src/llama-gfx1012 https://github.com/ggml-org/llama.cpp 1579b02545274244eb159d204218d8dfab37baf0 'llama/*.patch'
     cmake -S src/llama-gfx1012 -B build/llama-gfx1012 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DGPU_TARGETS=gfx1012 -DLLAMA_CURL=OFF \
         -DCMAKE_HIP_COMPILER="$R/lib/llvm/bin/clang++" -DCMAKE_HIP_COMPILER_ROCM_ROOT="$R" -DCMAKE_PREFIX_PATH="$R"
     nice -n 10 ninja -C build/llama-gfx1012 -j "$JOBS" bin/llama-cli bin/llama-server bin/llama-bench bin/test-backend-ops
@@ -82,6 +83,9 @@ miopen() {
         -DCMAKE_CXX_COMPILER="$R/lib/llvm/bin/clang++" -DCMAKE_C_COMPILER="$R/lib/llvm/bin/clang" -DCMAKE_PREFIX_PATH="$R;$P/src/deps/prefix" \
         -DMIOPEN_USE_COMPOSABLEKERNEL=OFF -DMIOPEN_USE_MLIR=OFF -DMIOPEN_BUILD_DRIVER=OFF -DBoost_USE_STATIC_LIBS=OFF
     nice -n 10 ninja -C build/miopen -j "$JOBS" MIOpen
+    # 4 GB of sources, intermediate files and tuning data of other GPUs, not needed at run time
+    rm -rf src/rocm-libraries-miopen build/miopen/inlined_kernels build/miopen/share/miopen/db/gfx{9,11,12}*
+    find build/miopen \( -name '*.o' -o -name '*.a' \) -delete
 }
 
 echo "Python: $PYTHON, parallel jobs: $JOBS. The first run takes long (a download of several GB and the builds)."
