@@ -1,0 +1,22 @@
+Ternary Bonsai 27B PTQ1_0 in the llama.cpp fork of PrismML (30256a29ac), RX 5500 XT 8 GB, 25 Dec 2026. Tokens/s, llama-bench, -ngl 99 -fa on.
+
+                                                      pp512         generation
+fork, rocBLAS of ROCm 10.2                             25.2            9.2      (tg32)
+fork, rocBLAS from this repo                           63.7            9.2
+Vulkan, same commit                                    47.6           20.8      (tg64, 3 rounds, the backends took turns)
+with ptq1_0-navi14.cu                                 191             24.2      (tg64, 3 rounds, the backends took turns)
+
+gated_delta_net.cu and warp_reduce_sum from upstream llama.cpp, runs in this order, hotspot below 60 C before each one, pp512 / tg32:
+before                                                191.44 +- 0.39  24.09 +- 0.03
+after                                                 210.12 +- 0.34  24.48 +- 0.00
+after                                                 210.18 +- 0.29  24.51 +- 0.00
+before                                                191.50 +- 0.63  24.10 +- 0.00
+
+Perplexity, 4 x 512 tokens of a short text: ROCm 5.5861 (5.5914 before the last change), Vulkan 5.5986.
+
+Ornith 9B Q4_K_M (Qwen3.5 architecture) in llama.cpp 1579b02545, pp512, patches 01 to 08 (before) and with 09 (after):
+before                                                610.47 +- 3.90
+after                                                 639.66 +- 1.70
+after                                                 637.72 +- 2.17
+before                                                610.58 +- 2.23
+Perplexity of Ornith with all patches, 4 x 512 tokens: ROCm 8.5602, Vulkan (the fork) 8.5862.

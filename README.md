@@ -24,8 +24,11 @@ llama.cpp, tokens per second, median of 5 runs, same commit for ROCm and Vulkan:
 | | generation | 47.7 | 52.4 | **55.9** |
 | Qwen3-4B Q8_0 * | prompt, 512 tokens | 231 | **1360** | 653 |
 | | generation | 36.5 | **40.7** | 39.6 |
+| Ternary Bonsai 27B PTQ1_0 ** | prompt, 512 tokens | 25 | **210** | 48 |
+| | generation | 9.2 | **24.5** | 20.8 |
 
 \* average of 2 to 3 runs, see [logs/llama-stages.txt](logs/llama-stages.txt).
+\*\* a 27B model with ternary weights (6 GB), in the llama.cpp fork of PrismML, see [logs/llama-prism.txt](logs/llama-prism.txt).
 
 PyTorch:
 
@@ -50,7 +53,13 @@ git clone https://github.com/PetarKomsic/rocm-gfx1012 && cd rocm-gfx1012
 ./install.sh model                   # language model, 2.5 GB
 ./run.sh chat [model.gguf]           # chat in the terminal
 ./run.sh server [model.gguf]         # chat in the browser, http://localhost:8080
+
+./install.sh bonsai                  # Ternary Bonsai models: builds the llama.cpp fork of PrismML, downloads the 9B model (2 GB)
+./run.sh chat models/Ternary-Bonsai-2-9B-PTQ1_0.gguf
 ```
+
+`run.sh` uses the fork for every model with `PTQ1_0` in its file name. The 27B model fills most of the 8 GB, so close other programs that use the card.
+After `git pull`, delete `build/install/llama.ok` and run `./install.sh` again to get new llama.cpp patches.
 
 If something is missing, the script prints the package command for Arch and Debian. If a step fails, run it again: finished steps are skipped.
 Everything stays in this folder, so deleting the folder removes it all. There are no prebuilt libraries on purpose.
@@ -80,7 +89,7 @@ Tested on an Arch based distribution, kernel 7.3.9, Python 3.14. Other distribut
 ## Taking this further
 
 You are welcome to take any part, rewrite it and submit it upstream under your own name; the MIT license allows it.
-The llama.cpp work is split into [eight small patches](patches/llama), each one tested and measured. [NOTES.md](NOTES.md#pieces-that-could-go-upstream) lists them and how to test them.
+The llama.cpp work is split into [nine small patches](patches/llama), each one tested and measured. [NOTES.md](NOTES.md#pieces-that-could-go-upstream) lists them and how to test them.
 
 Reports from other Navi 14 cards (RX 5500, 5500M, 5300, Pro 5500M, W5500) are very useful, also when something fails.
 Run `./report.sh` after the install: it tests the card for a few minutes and writes `report.txt` for a GitHub issue. It sends nothing and leaves out user name, computer name and paths.
@@ -103,7 +112,9 @@ Run `./report.sh` after the install: it tests the card for a few minutes and wri
 | file in `patches/` | origin |
 |---|---|
 | `llama/01-dot-instructions.patch` | [llama.cpp PR 29427](https://github.com/ggml-org/llama.cpp/pull/29427) (rekk30), with gfx1011 added |
+| `llama/09-concat-transpose.patch` | kernel from the [llama.cpp fork of PrismML](https://github.com/PrismML-Eng/llama.cpp) |
 | the other patches in `llama/` | written here |
+| `llama-prism-navi14.patch` | the ternary kernels are written here; it also contains `llama/01`, `02`, `04` and two parts of upstream llama.cpp, listed in the patch |
 | `gfx1010-tuned-rocblas-i8.diff` | addition to [gfx1010-tuned-rocblas](https://github.com/fekoester/gfx1010-tuned-rocblas) (fekoester) |
 | `miopen-gfx1012.diff` | rocm-libraries PRs [17927](https://github.com/ROCm/rocm-libraries/pull/17927), [17928](https://github.com/ROCm/rocm-libraries/pull/17928) and [17934](https://github.com/ROCm/rocm-libraries/pull/17934) (PelaGB17) |
 

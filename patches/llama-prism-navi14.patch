@@ -1,0 +1,888 @@
+Ternary Bonsai models (PTQ1_0) on Navi 14, for the llama.cpp fork of PrismML
+
+- ptq1_0-navi14.cu (new): matrix-vector product for generation and matrix-matrix product for prompts, see the comments there.
+  The fork itself multiplies the matrices of a prompt after converting them to fp16.
+- dot2/dot4 instructions, the device id of Navi 14 and the Q4_K settings: patches 01, 02 and 04 from patches/llama
+- gated_delta_net.cu: 4 columns share a wave, and warp_reduce_sum uses DPP. Both come from upstream llama.cpp.
+Ternary Bonsai 27B, prompt with 512 tokens: 64 -> 210 t/s, generation 9.2 -> 24.5 t/s.
+Base: https://github.com/PrismML-Eng/llama.cpp 30256a29ac. Measured on one RX 5500 XT 8 GB.
+
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 224ff2bf9..819e75646 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -102,6 +102,7 @@ static bool ggml_cuda_prefill_opt(const int cc) {
+ 
+ // RDNA removes MFMA, dp4a, xnack, acc registers, wave size is 32
+ #define GGML_CUDA_CC_RDNA1      (GGML_CUDA_CC_OFFSET_AMD + 0x1010) // RX 5000
++#define GGML_CUDA_CC_NAVI14     (GGML_CUDA_CC_OFFSET_AMD + 0x1012) // RX 5500
+ #define GGML_CUDA_CC_RDNA2      (GGML_CUDA_CC_OFFSET_AMD + 0x1030) // RX 6000, minimum for dp4a
+ #define GGML_CUDA_CC_RDNA3      (GGML_CUDA_CC_OFFSET_AMD + 0x1100) // RX 7000, minimum for WMMA
+ #define GGML_CUDA_CC_RDNA3_5    (GGML_CUDA_CC_OFFSET_AMD + 0x1150) // AI 370, AI Max 395 laptops.
+@@ -483,8 +484,35 @@ struct ggml_cuda_unroll<1> {
+     }
+ };
+ 
++#if defined(GGML_USE_HIP)
++// DPP instead of ds_bpermute, from upstream llama.cpp. Only for 32 threads per warp.
++template<int width, typename T>
++static __device__ __forceinline__ T warp_reduce_sum_dpp(T x) {
++    static_assert(width >= 2 && width <= 32 && (width & (width - 1)) == 0, "width must be a power of two between 2 and 32");
++    x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_1032>(x);
++    if constexpr (width >= 4) {
++        x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_2301>(x);
++    }
++    if constexpr (width >= 8) {
++        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_HALF_MIRROR>(x);
++    }
++    if constexpr (width >= 16) {
++        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_ROR_8>(x);
++    }
++    if constexpr (width == 32) {
++        x += ggml_hip_swizzle<GGML_HIP_SWIZZLE_SWAP16>(x);
++    }
++    return x;
++}
++#endif // defined(GGML_USE_HIP)
++
+ template<int width = WARP_SIZE>
+ static __device__ __forceinline__ int warp_reduce_sum(int x) {
++#if defined(GGML_USE_HIP)
++    if constexpr (ggml_cuda_get_physical_warp_size() == 32 && width <= 32) {
++        return warp_reduce_sum_dpp<width>(x);
++    }
++#endif // defined(GGML_USE_HIP)
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
+     return __reduce_add_sync(0xffffffff, x);
+ #else
+@@ -498,6 +526,11 @@ static __device__ __forceinline__ int warp_reduce_sum(int x) {
+ 
+ template<int width = WARP_SIZE>
+ static __device__ __forceinline__ float warp_reduce_sum(float x) {
++#if defined(GGML_USE_HIP)
++    if constexpr (ggml_cuda_get_physical_warp_size() == 32 && width <= 32) {
++        return warp_reduce_sum_dpp<width>(x);
++    }
++#endif // defined(GGML_USE_HIP)
+ #pragma unroll
+     for (int offset = width/2; offset > 0; offset >>= 1) {
+         x += __shfl_xor_sync(0xffffffff, x, offset, width);
+@@ -742,7 +775,7 @@ static __device__ __forceinline__ uint32_t __hgt2_mask(const half2 a, const half
+ 
+ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
+ #if defined(GGML_USE_HIP)
+-#if defined(CDNA) || defined(RDNA2) || defined(__gfx906__)
++#if defined(CDNA) || defined(RDNA2) || defined(__gfx906__) || defined(__gfx1011__) || defined(__gfx1012__)
+     c = __builtin_amdgcn_sdot4(a, b, c, false);
+ #elif defined(RDNA3) || defined(RDNA4)
+     c = __builtin_amdgcn_sudot4( true, a, true, b, c, false);
+@@ -803,9 +836,9 @@ static __device__ __forceinline__ void ggml_cuda_mad(float & acc, const float2 v
+     acc += v.y*u.y;
+ }
+ 
+-#if defined(GGML_USE_HIP) && (defined(RDNA2) || defined(RDNA3) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
++#if defined(GGML_USE_HIP) && (defined(__gfx1011__) || defined(__gfx1012__) || defined(RDNA2) || defined(RDNA3) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
+ #define V_DOT2_F32_F16_AVAILABLE
+-#endif // defined(GGML_USE_HIP) && (defined(RDNA2) || defined(RDNA3) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
++#endif // defined(GGML_USE_HIP) && (defined(__gfx1011__) || defined(__gfx1012__) || defined(RDNA2) || defined(RDNA3) || defined(RDNA4) || defined(__gfx906__) || defined(CDNA))
+ 
+ static __device__ __forceinline__ void ggml_cuda_mad(float & acc, const half2 v, const half2 u) {
+ #ifdef V_DOT2_F32_F16_AVAILABLE
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index 845a7dea3..a784b6068 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -17,6 +17,16 @@ static constexpr __host__ __device__ int gdn_cols_per_warp(int arch, int S_v, bo
+ #endif
+ }
+ 
++// HIP: number of columns that share a warp, each with its own threads (from upstream llama.cpp). NVIDIA splits by cols_per_warp instead.
++static constexpr __host__ __device__ int gdn_segments_per_warp(int S_v, bool KDA) {
++#if defined(GGML_USE_HIP)
++    return S_v == 128 && !KDA ? 4 : 1;
++#else
++    (void) S_v; (void) KDA;
++    return 1;
++#endif
++}
++
+ static __global__ void gdn_precompute_exp(const float * g, float * g_exp, int64_t n) {
+     for (int64_t i = (int64_t) blockIdx.x*blockDim.x + threadIdx.x; i < n;
+          i += (int64_t) blockDim.x*gridDim.x) {
+@@ -89,7 +99,11 @@ gated_delta_net_cuda(const float * q,
+ #else
+     constexpr int cols_per_warp = 1; // host pass only; never executed
+ #endif
+-    const int      col      = (blockIdx.z * blockDim.y + threadIdx.y) * cols_per_warp;
++    constexpr int warp_size     = ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v;
++    constexpr int segments      = gdn_segments_per_warp(S_v, KDA);
++    constexpr int lanes_per_col = warp_size / segments;
++    const int lane_in_col = lane % lanes_per_col;
++    const int col         = ((blockIdx.z * blockDim.y + threadIdx.y) * segments + lane / lanes_per_col) * cols_per_warp;
+ 
+     const uint32_t iq1 = fastmodulo(h_idx, neqk1_magic);
+     const uint32_t iq3 = fastdiv(sequence, rq3_magic);
+@@ -110,9 +124,8 @@ gated_delta_net_cuda(const float * q,
+     curr_state += state_in_offset;
+     attn_data += (sequence * n_tokens * H + h_idx) * S_v;
+ 
+-    constexpr int warp_size = ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v;
+-    static_assert(S_v % warp_size == 0, "S_v must be a multiple of warp_size");
+-    constexpr int rows_per_lane = (S_v + warp_size - 1) / warp_size;
++    static_assert(S_v % lanes_per_col == 0, "S_v must be a multiple of lanes_per_col");
++    constexpr int rows_per_lane = S_v / lanes_per_col;
+     float         s_shard[cols_per_warp][rows_per_lane];
+     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
+ 
+@@ -120,7 +133,7 @@ gated_delta_net_cuda(const float * q,
+     for (int c = 0; c < cols_per_warp; ++c) {
+ #pragma unroll
+         for (int r = 0; r < rows_per_lane; r++) {
+-            const int i = r * warp_size + lane;
++            const int i = r * lanes_per_col + lane_in_col;
+             s_shard[c][r] = curr_state[(col + c) * S_v + i];
+         }
+     }
+@@ -144,7 +157,7 @@ gated_delta_net_cuda(const float * q,
+         float q_reg[rows_per_lane];
+ #pragma unroll
+         for (int r = 0; r < rows_per_lane; r++) {
+-            const int i = r * warp_size + lane;
++            const int i = r * lanes_per_col + lane_in_col;
+             k_reg[r] = k_t[i];
+             q_reg[r] = q_t[i];
+         }
+@@ -166,7 +179,7 @@ gated_delta_net_cuda(const float * q,
+                 for (int r = 0; r < rows_per_lane; r++) {
+                     kv_shard += s_shard[c][r] * k_reg[r];
+                 }
+-                float kv_col = warp_reduce_sum<warp_size>(kv_shard);
++                float kv_col = warp_reduce_sum<lanes_per_col>(kv_shard);
+ 
+                 float delta_col = (v_t[col + c] - g_val * kv_col) * beta_val;
+ 
+@@ -177,9 +190,9 @@ gated_delta_net_cuda(const float * q,
+                     attn_partial += s_shard[c][r] * q_reg[r];
+                 }
+ 
+-                float attn_col = warp_reduce_sum<warp_size>(attn_partial);
++                float attn_col = warp_reduce_sum<lanes_per_col>(attn_partial);
+ 
+-                if (lane == 0) {
++                if (lane_in_col == 0) {
+                     attn_data[col + c] = attn_col * scale;
+                 }
+             }
+@@ -188,11 +201,11 @@ gated_delta_net_cuda(const float * q,
+             float kv_shard = 0.0f;
+ #pragma unroll
+             for (int r = 0; r < rows_per_lane; r++) {
+-                const int i = r * warp_size + lane;
++                const int i = r * lanes_per_col + lane_in_col;
+                 kv_shard += expf(g_t[i]) * s_shard[0][r] * k_reg[r];
+             }
+ 
+-            float kv_col = warp_reduce_sum<warp_size>(kv_shard);
++            float kv_col = warp_reduce_sum<lanes_per_col>(kv_shard);
+ 
+             // delta[col] = (v[col] - kv[col]) * beta
+             float delta_col = (v_t[col] - kv_col) * beta_val;
+@@ -202,14 +215,14 @@ gated_delta_net_cuda(const float * q,
+             float attn_partial = 0.0f;
+ #pragma unroll
+             for (int r = 0; r < rows_per_lane; r++) {
+-                const int i = r * warp_size + lane;
++                const int i = r * lanes_per_col + lane_in_col;
+                 s_shard[0][r]  = expf(g_t[i]) * s_shard[0][r] + k_reg[r] * delta_col;
+                 attn_partial += s_shard[0][r] * q_reg[r];
+             }
+ 
+-            float attn_col = warp_reduce_sum<warp_size>(attn_partial);
++            float attn_col = warp_reduce_sum<lanes_per_col>(attn_partial);
+ 
+-            if (lane == 0) {
++            if (lane_in_col == 0) {
+                 attn_data[col] = attn_col * scale;
+             }
+         }
+@@ -226,7 +239,7 @@ gated_delta_net_cuda(const float * q,
+                 for (int c = 0; c < cols_per_warp; ++c) {
+ #pragma unroll
+                     for (int r = 0; r < rows_per_lane; r++) {
+-                        const int i = r * warp_size + lane;
++                        const int i = r * lanes_per_col + lane_in_col;
+                         curr_state[(col + c) * S_v + i] = s_shard[c][r];
+                     }
+                 }
+@@ -240,7 +253,7 @@ gated_delta_net_cuda(const float * q,
+         for (int c = 0; c < cols_per_warp; ++c) {
+ #pragma unroll
+             for (int r = 0; r < rows_per_lane; r++) {
+-                const int i = r * warp_size + lane;
++                const int i = r * lanes_per_col + lane_in_col;
+                 state[(col + c) * S_v + i] = s_shard[c][r];
+             }
+         }
+@@ -296,7 +309,7 @@ static void launch_gated_delta_net(
+     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+     const int num_warps = 4;
+     // Same predicate as the kernel, fed the arch compiled for this cc.
+-    const int cols_per_warp = GGML_CUDA_CC_IS_NVIDIA(cc) ? gdn_cols_per_warp(ggml_cuda_highest_compiled_arch(cc), S_v, KDA) : 1;
++    const int cols_per_warp = GGML_CUDA_CC_IS_NVIDIA(cc) ? gdn_cols_per_warp(ggml_cuda_highest_compiled_arch(cc), S_v, KDA) : gdn_segments_per_warp(S_v, KDA);
+     dim3      grid_dims(H, n_seqs, (S_v + num_warps * cols_per_warp - 1) / (num_warps * cols_per_warp));
+     dim3      block_dims(warp_size <= S_v ? warp_size : S_v, num_warps, 1);
+ 
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 721b85893..fda160652 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -31,6 +31,7 @@
+ #include "ggml-cuda/im2col.cuh"
+ #include "ggml-cuda/mmf.cuh"
+ #include "ggml-cuda/mmq.cuh"
++#include "ggml-cuda/ptq1_0-navi14.cuh"
+ #include "ggml-cuda/mmvf.cuh"
+ #include "ggml-cuda/mmvq.cuh"
+ #include "ggml-cuda/moe-reduce.cuh"
+@@ -362,6 +363,12 @@ static ggml_cuda_device_info ggml_cuda_init() {
+                 info.devices[id].cc += prop.minor * 0x10;
+             }
+         }
++#if !defined(GGML_HIP_GFX1012)
++        // a build for gfx10-1-generic also runs on Navi 14 but has no kernels for it
++        if (info.devices[id].cc == GGML_CUDA_CC_NAVI14) {
++            info.devices[id].cc = GGML_CUDA_CC_RDNA1;
++        }
++#endif // !defined(GGML_HIP_GFX1012)
+         GGML_LOG_INFO("  Device %d: %s, %s (0x%x), VMM: %s, Wave Size: %d, VRAM: %zu MiB\n",
+                       id, prop.name, prop.gcnArchName, info.devices[id].cc & 0xffff,
+                       device_vmm ? "yes" : "no", prop.warpSize,
+@@ -2636,6 +2643,9 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
+         return;
+     }
++    if (ggml_cuda_mul_mat_ptq1_0_navi14(ctx, src0, src1, dst)) {
++        return;
++    }
+     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index d3f4a65c8..392a8c444 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -237,6 +237,17 @@ struct ggml_cuda_mmq_config {
+ 
+ #undef CASE
+ 
++// tuned on RX 5500 XT with Q4_K_M models, the other types use the RDNA2 values
++static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_navi14(ggml_type type, int J, bool fallback) {
++    ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
++    if (config.type == GGML_TYPE_Q4_K || config.type == GGML_TYPE_Q6_K) {
++        config.nthreads  = 128;
++        config.occupancy = 4;
++        config.I         = 64;
++    }
++    return config;
++}
++
+ static __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+     if (GGML_CUDA_CC_IS_AMD(cc)) {
+         if (GGML_CUDA_CC_IS_GCN(cc)) {
+@@ -254,6 +265,9 @@ static __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(const ggml_type ty
+         if (GGML_CUDA_CC_IS_RDNA3(cc)) {  // covers RDNA 3.0
+             return ggml_cuda_mmq_get_config_rdna3(type, J, fallback);
+         }
++        if (cc == GGML_CUDA_CC_NAVI14) {
++            return ggml_cuda_mmq_get_config_navi14(type, J, fallback);
++        }
+         return ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
+     }
+     if (blackwell_mma_available(cc)) {
+@@ -287,6 +301,8 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
+     return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback);
+ #elif defined(RDNA3)
+     return ggml_cuda_mmq_get_config_rdna3(type, J, fallback);
++#elif defined(__gfx1012__) && defined(GGML_HIP_GFX1012)
++    return ggml_cuda_mmq_get_config_navi14(type, J, fallback);
+ #else
+     return ggml_cuda_mmq_get_config_rdna2(type, J, fallback);
+ #endif // CDNA
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 06b933b25..5fed4ea22 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1,6 +1,7 @@
+ #include "mmvq.cuh"
+ #include "l2-hint.cuh"
+ #include "mmvq-ptq1_0.cuh"
++#include "ptq1_0-navi14.cuh"
+ #include "mmvq-pq2_0.cuh"
+ #include "quantize.cuh"
+ #include "unary.cuh"
+@@ -2064,6 +2065,10 @@ void ggml_cuda_mul_mat_vec_q(
+         fusion_local.glu_limit = fusion->glu_limit;
+     }
+ 
++    if (!ids && ggml_cuda_mul_mat_vec_ptq1_0_navi14(ctx, src0, src1, dst, fusion)) {
++        return;
++    }
++
+     // If src0 is a temporary compute buffer, clear any potential padding.
+     if (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) {
+         const size_t size_data  = ggml_nbytes(src0);
+diff --git a/ggml/src/ggml-cuda/ptq1_0-navi14.cu b/ggml/src/ggml-cuda/ptq1_0-navi14.cu
+new file mode 100644
+index 000000000..e90467968
+--- /dev/null
++++ b/ggml/src/ggml-cuda/ptq1_0-navi14.cu
+@@ -0,0 +1,480 @@
++#include "ptq1_0-navi14.cuh"
++#include "unary.cuh"
++
++#if defined(GGML_USE_HIP) && defined(GGML_HIP_GFX1012)
++
++// ---- matrix-vector product (generation) ----
++//
++// How the trits are used without unpacking them:
++// A byte b holds 5 trits D[0..4] in {0,1,2}: D[n] is what 3*R[n] carries out of 8 bits, with R[0] = b and R[n+1] = 3*R[n] mod 256.
++// With S[n] = 256*(R[n] ^ 0x80) as a signed 16 bit number, S[n+1] = 3*S[n] mod 2^16 and 3*S[n] - S[n+1] = 65536*(D[n] - 1), so
++//   65536 * sum_n (D[n] - 1)*y[n]  =  sum_n S[n]*c[n]   with   c[n] = 3*y[n] - y[n-1],   S[n] = 3^n*S[0] mod 2^16.
++// This needs one packed multiplication and one 2x16 bit dot product per 2 weights, no masks and no shifts. The sum is exact modulo 2^32,
++// so y is quantized to 16 bit integers with sum_n |y[n]| < 2^15 per block of 128 values. That is more accurate than Q8_1.
++//
++// Each thread keeps the c of one block of 128 columns in registers and walks over the rows. All results are written at the end,
++// because writes between the weight reads cost memory bandwidth.
++
++#define PTQ1_0_NAVI14_NCOEF       77   // 6 dwords * 2 halves * 6 + 5 for qh
++#define PTQ1_0_NAVI14_MAX_THREADS 288
++#define PTQ1_0_NAVI14_MAX_PARTS   4096 // floats in shared memory
++
++typedef int16_t  ptq1_0_s16x2 __attribute__((ext_vector_type(2)));
++typedef uint32_t ptq1_0_u32x4 __attribute__((ext_vector_type(4), aligned(4)));
++typedef uint32_t ptq1_0_u32x3 __attribute__((ext_vector_type(3), aligned(4)));
++
++// Writes [coefficient][block], then the scale of each block. One CUDA block per 128 values.
++__launch_bounds__(QK_PTQ1_0, 1)
++static __global__ void quantize_ptq1_0_navi14(const float * __restrict__ x, uint32_t * __restrict__ y, const int nblocks) {
++    __shared__ float warp_sum[4];
++    __shared__ float warp_max[4];
++    __shared__ int   q[QK_PTQ1_0];
++
++    const int tid = threadIdx.x;
++    const int ib  = blockIdx.x;
++
++    const float xi = x[ib*QK_PTQ1_0 + tid];
++
++    const float asum32 = warp_reduce_sum<32>(fabsf(xi));
++    const float amax32 = warp_reduce_max<32>(fabsf(xi));
++    if (tid % 32 == 0) {
++        warp_sum[tid/32] = asum32;
++        warp_max[tid/32] = amax32;
++    }
++    __syncthreads();
++    const float asum = warp_sum[0] + warp_sum[1] + warp_sum[2] + warp_sum[3];
++    const float amax = fmaxf(fmaxf(warp_max[0], warp_max[1]), fmaxf(warp_max[2], warp_max[3]));
++
++    // sum |q| < 2^15 including the rounding, and the coefficients (up to 4*|q|) have to fit into 16 bits
++    const float scale = asum > 1e-28f ? fminf(32600.0f/asum, 8191.0f/amax) : 0.0f;
++    q[tid] = __float2int_rn(xi*scale);
++    __syncthreads();
++
++    if (tid < PTQ1_0_NAVI14_NCOEF) {
++        const bool qh     = tid >= 72;
++        const int  n      = qh ? tid - 72 : tid % 6;
++        const int  ntrits = qh ? 4 : 5;
++        const int  dword  = tid / 12;
++        // first element of the byte in the low half and distance to the element of the next trit, see dequantize_row_ptq1_0
++        const int  first  = qh ? 120 : (dword < 4 ? 4*dword : 80 + 4*(dword - 4)) + (tid/6) % 2;
++        const int  step   = qh ?   2 : (dword < 4 ? 16 : 8);
++        const int  high   = qh ?   1 : 2; // distance to the byte in the high half
++
++        const int c_lo = (n < ntrits ? 3*q[first        + n*step] : 0) - (n > 0 ? q[first        + (n - 1)*step] : 0);
++        const int c_hi = (n < ntrits ? 3*q[first + high + n*step] : 0) - (n > 0 ? q[first + high + (n - 1)*step] : 0);
++
++        y[tid*nblocks + ib] = (c_lo & 0xFFFF) | ((uint32_t) c_hi << 16);
++    } else if (tid == PTQ1_0_NAVI14_NCOEF) {
++        ((float *) y)[tid*nblocks + ib] = scale > 0.0f ? 1.0f/(65536.0f*scale) : 0.0f*asum; // NaN if x has NaN or infinity
++    }
++}
++
++struct ptq1_0_navi14_block {
++    ptq1_0_u32x4 q0; // qs[0..15]
++    ptq1_0_u32x3 q1; // qs[16..23], qh, d
++};
++
++static __device__ __forceinline__ ptq1_0_navi14_block ptq1_0_navi14_load(const block_ptq1_0 * x) {
++    return { *(const ptq1_0_u32x4 *) x, *(const ptq1_0_u32x3 *) ((const char *) x + 16) };
++}
++
++template <int n>
++static __device__ __forceinline__ int ptq1_0_navi14_dot2(const uint32_t s0, const ptq1_0_s16x2 * c, int sum) {
++    const ptq1_0_s16x2 s = __builtin_bit_cast(ptq1_0_s16x2, s0);
++    int pow3 = 1;
++#pragma unroll
++    for (int i = 0; i < n; ++i) {
++        sum = __builtin_amdgcn_sdot2(s * (ptq1_0_s16x2) (int16_t) pow3, c[i], sum, false);
++        pow3 *= 3;
++    }
++    return sum;
++}
++
++static __device__ __forceinline__ float ptq1_0_navi14_vec_dot(const ptq1_0_navi14_block & x, const ptq1_0_s16x2 * c) {
++    const uint32_t qs[6] = { x.q0.x, x.q0.y, x.q0.z, x.q0.w, x.q1.x, x.q1.y };
++
++    int sum = 0;
++#pragma unroll
++    for (int i = 0; i < 6; ++i) {
++        const uint32_t     q    = qs[i] ^ 0x80808080;
++        const ptq1_0_s16x2 even = __builtin_bit_cast(ptq1_0_s16x2, q) << (ptq1_0_s16x2) 8;
++        sum = ptq1_0_navi14_dot2<6>(__builtin_bit_cast(uint32_t, even), c + 12*i,     sum);
++        sum = ptq1_0_navi14_dot2<6>(q & 0xFF00FF00,                     c + 12*i + 6, sum);
++    }
++    const uint32_t qh = __builtin_amdgcn_perm(x.q1.z, x.q1.z, 0x010C000C); // [0, qh[0], 0, qh[1]]
++    sum = ptq1_0_navi14_dot2<5>(qh ^ 0x80008000, c + 72, sum);
++
++    return (float) sum * (float) __builtin_bit_cast(_Float16, (uint16_t) (x.q1.z >> 16));
++}
++
++// A CUDA block works on nrows_iter rows at once, each row has nblocks consecutive threads.
++template <bool has_gate>
++__launch_bounds__(PTQ1_0_NAVI14_MAX_THREADS, 1)
++static __global__ void mul_mat_vec_ptq1_0_navi14(
++        const block_ptq1_0 * __restrict__ x, const uint32_t * __restrict__ y, const ggml_cuda_mm_fusion_args_device fusion, float * __restrict__ dst,
++        const int nblocks, const int nrows, const int nrows_iter) {
++    constexpr int nmat = has_gate ? 2 : 1;
++
++    __shared__ float parts[PTQ1_0_NAVI14_MAX_PARTS]; // [iteration][matrix][8 threads]
++
++    const int tid       = threadIdx.x;
++    const int ib        = tid % nblocks;
++    const int irow      = min(tid / nblocks, nrows_iter - 1); // the threads after the last row repeat it, their parts are not used
++    const int nparts    = blockDim.x / 8;                     // per matrix and iteration
++    const int max_iters = PTQ1_0_NAVI14_MAX_PARTS / (nmat*nparts);
++    const int stride    = gridDim.x*nrows_iter;
++
++    ptq1_0_s16x2 c[PTQ1_0_NAVI14_NCOEF];
++#pragma unroll
++    for (int i = 0; i < PTQ1_0_NAVI14_NCOEF; ++i) {
++        c[i] = __builtin_bit_cast(ptq1_0_s16x2, y[i*nblocks + ib]);
++    }
++    const float scale = ((const float *) y)[PTQ1_0_NAVI14_NCOEF*nblocks + ib];
++
++    const block_ptq1_0 * gate = (const block_ptq1_0 *) fusion.gate;
++
++    // rows past the end read the last row, their results are not written
++    const auto offset = [&](const int row) { return int64_t(min(row + irow, nrows - 1))*nblocks + ib; };
++
++    int row       = blockIdx.x*nrows_iter;
++    int row_first = row; // of iteration 0 in shared memory
++    int iter      = 0;
++
++    ptq1_0_navi14_block bx = ptq1_0_navi14_load(x + offset(row));
++    ptq1_0_navi14_block bgate;
++    if constexpr (has_gate) {
++        bgate = ptq1_0_navi14_load(gate + offset(row));
++    }
++
++    while (row < nrows) {
++        row += stride;
++
++        // load the next rows while the current ones are calculated
++        const ptq1_0_navi14_block bx_next = ptq1_0_navi14_load(x + offset(row));
++        ptq1_0_navi14_block bgate_next;
++        if constexpr (has_gate) {
++            bgate_next = ptq1_0_navi14_load(gate + offset(row));
++        }
++
++        const float part = warp_reduce_sum<8>(ptq1_0_navi14_vec_dot(bx, c) * scale);
++        if (tid % 8 == 0) {
++            parts[iter*nmat*nparts + tid/8] = part;
++        }
++        bx = bx_next;
++        if constexpr (has_gate) {
++            const float part_gate = warp_reduce_sum<8>(ptq1_0_navi14_vec_dot(bgate, c) * scale);
++            if (tid % 8 == 0) {
++                parts[(iter*nmat + 1)*nparts + tid/8] = part_gate;
++            }
++            bgate = bgate_next;
++        }
++        ++iter;
++
++        if (iter == max_iters || row >= nrows) {
++            __syncthreads();
++            for (int i = tid; i < iter*nrows_iter; i += blockDim.x) {
++                const int row_dst = row_first + (i / nrows_iter)*stride + i % nrows_iter;
++                if (row_dst >= nrows) {
++                    break;
++                }
++                const float * p = parts + (i / nrows_iter)*nmat*nparts + (i % nrows_iter)*(nblocks/8);
++
++                float sum = 0.0f;
++                for (int j = 0; j < nblocks/8; ++j) {
++                    sum += p[j];
++                }
++                if (fusion.x_bias) {
++                    sum += ((const float *) fusion.x_bias)[row_dst];
++                }
++                if constexpr (has_gate) {
++                    float sum_gate = 0.0f;
++                    for (int j = 0; j < nblocks/8; ++j) {
++                        sum_gate += p[nparts + j];
++                    }
++                    if (fusion.gate_bias) {
++                        sum_gate += ((const float *) fusion.gate_bias)[row_dst];
++                    }
++                    switch (fusion.glu_op) {
++                        case GGML_GLU_OP_SWIGLU:
++                            sum *= ggml_cuda_op_silu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_GEGLU:
++                            sum *= ggml_cuda_op_gelu_single(sum_gate);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_OAI:
++                            sum = ggml_cuda_op_swiglu_oai_single(sum_gate, sum);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_CLAMP:
++                            sum = ggml_cuda_op_swiglu_clamp_single(sum_gate, sum, fusion.glu_limit);
++                            break;
++                        default:
++                            sum *= sum_gate;
++                            break;
++                    }
++                }
++                dst[row_dst] = sum;
++            }
++            __syncthreads();
++            row_first = row;
++            iter      = 0;
++        }
++    }
++}
++
++bool ggml_cuda_mul_mat_vec_ptq1_0_navi14(
++        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, const ggml_cuda_mm_fusion_args_host * fusion) {
++    const int nblocks = src0->ne[0] / QK_PTQ1_0;
++    const int nrows   = src0->ne[1];
++
++    if (ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_NAVI14 || src0->type != GGML_TYPE_PTQ1_0 ||
++            !ggml_is_matrix(src0) || !ggml_is_contiguous(src0) || !ggml_is_vector(src1) || nblocks % 8 != 0) {
++        return false;
++    }
++
++    ggml_cuda_mm_fusion_args_device fusion_device{};
++    if (fusion) {
++        if (fusion->x_scale || fusion->gate_scale || fusion->shared_up || (fusion->gate && !ggml_is_contiguous(fusion->gate))) {
++            return false;
++        }
++        fusion_device.x_bias    = fusion->x_bias    ? fusion->x_bias->data    : nullptr;
++        fusion_device.gate      = fusion->gate      ? fusion->gate->data      : nullptr;
++        fusion_device.gate_bias = fusion->gate_bias ? fusion->gate_bias->data : nullptr;
++        fusion_device.glu_op    = fusion->glu_op;
++        fusion_device.glu_limit = fusion->glu_limit;
++    }
++
++    // the smallest CUDA block with at most 10 % idle threads
++    int nrows_iter = 1;
++    int nthreads   = GGML_PAD(nblocks, 32);
++    while (10*nrows_iter*nblocks < 9*nthreads) {
++        ++nrows_iter;
++        nthreads = GGML_PAD(nrows_iter*nblocks, 32);
++    }
++    if (nthreads > PTQ1_0_NAVI14_MAX_THREADS) {
++        return false;
++    }
++
++    cudaStream_t stream = ctx.stream();
++
++    ggml_cuda_pool_alloc<uint32_t> y(ctx.pool(), (PTQ1_0_NAVI14_NCOEF + 1)*nblocks);
++    ggml_cuda_kernel_launch(quantize_ptq1_0_navi14, ggml_cuda_kernel_launch_params(dim3(nblocks), dim3(QK_PTQ1_0), 0, stream),
++        (const float *) src1->data, y.get(), nblocks);
++
++    // tuned on RX 5500 XT, nsm counts WGPs
++    const int nwarps      = 24*ggml_cuda_info().devices[ctx.device].nsm;
++    const int nblocks_dst = std::max(1, std::min(nwarps*32/nthreads, (nrows + nrows_iter - 1)/nrows_iter));
++
++    ggml_cuda_kernel_launch(fusion_device.gate ? mul_mat_vec_ptq1_0_navi14<true> : mul_mat_vec_ptq1_0_navi14<false>,
++        ggml_cuda_kernel_launch_params(dim3(nblocks_dst), dim3(nthreads), 0, stream),
++        (const block_ptq1_0 *) src0->data, y.get(), fusion_device, (float *) dst->data, nblocks, nrows, nrows_iter);
++
++    return true;
++}
++
++// ---- matrix-matrix product (prompt processing) ----
++//
++// A warp multiplies 32 src0 rows with J src1 columns and keeps the sums in registers. Each thread unpacks 128 weights of its row.
++// The src1 values are the same for all threads of a warp, so they go into scalar registers. There is no shared memory and no barrier.
++
++#define PTQ1_0_NAVI14_NWARPS 4 // warps per CUDA block, they share src1 in the scalar cache
++
++// 128 values of 8 src1 columns in 17 cache lines of the scalar cache
++struct ptq1_0_navi14_src1 {
++    int8_t qs[8][QK_PTQ1_0];
++    struct {
++        int   neg_sum; // the trits are stored as {0,1,2}, this is the start value of the dot product
++        float scale;
++    } col[8];
++};
++
++static_assert(sizeof(ptq1_0_navi14_src1) == 17*64, "wrong ptq1_0_navi14_src1 size");
++
++// one CUDA block per column and 128 values
++__launch_bounds__(QK_PTQ1_0/4, 1)
++static __global__ void quantize_mm_ptq1_0_navi14(
++        const float * __restrict__ x, ptq1_0_navi14_src1 * __restrict__ y, const int64_t stride_col_x, const int ngroups_y) {
++    const int col = blockIdx.x;
++    const int ib  = blockIdx.y;
++
++    const float4 xi = ((const float4 *) (x + col*stride_col_x + ib*QK_PTQ1_0))[threadIdx.x];
++
++    const float amax  = warp_reduce_max<32>(fmaxf(fmaxf(fabsf(xi.x), fabsf(xi.y)), fmaxf(fabsf(xi.z), fabsf(xi.w))));
++    const float scale = amax / 127.0f;
++    char4 q;
++    q.x = roundf(xi.x/scale);
++    q.y = roundf(xi.y/scale);
++    q.z = roundf(xi.z/scale);
++    q.w = roundf(xi.w/scale);
++    if (amax == 0.0f) {
++        q = make_char4(0, 0, 0, 0);
++    }
++    const int sum = warp_reduce_sum<32>(int(q.x) + int(q.y) + int(q.z) + int(q.w));
++
++    ptq1_0_navi14_src1 & by = y[ib*ngroups_y + col/8];
++    ((char4 *) by.qs[col % 8])[threadIdx.x] = q;
++    if (threadIdx.x == 0) {
++        by.col[col % 8].neg_sum = -sum;
++        by.col[col % 8].scale   = scale;
++    }
++}
++
++typedef int ptq1_0_navi14_int16 __attribute__((ext_vector_type(16), aligned(4)));
++
++// ptr must be the same for all threads of the warp
++static __device__ __forceinline__ ptq1_0_navi14_int16 ptq1_0_navi14_load_scalar(const void * ptr) {
++    return *(const __attribute__((address_space(4))) ptq1_0_navi14_int16 *) (uintptr_t) ptr;
++}
++
++// the trits {0,1,2} as bytes in the order of the elements, see dequantize_row_ptq1_0
++static __device__ __forceinline__ void ptq1_0_navi14_unpack(const ptq1_0_navi14_block & b, int (&x)[32]) {
++    const uint32_t qs[6] = { b.q0.x, b.q0.y, b.q0.z, b.q0.w, b.q1.x, b.q1.y };
++#pragma unroll
++    for (int i = 0; i < 6; ++i) {
++        uint32_t lo = __builtin_amdgcn_perm(0, qs[i], 0x0C010C00); // [qs[0], 0, qs[1], 0]
++        uint32_t hi = __builtin_amdgcn_perm(0, qs[i], 0x0C030C02); // [qs[2], 0, qs[3], 0]
++#pragma unroll
++        for (int n = 0; n < 5; ++n) {
++            lo *= 3;
++            hi *= 3;
++            x[i < 4 ? 4*n + i : 20 + 2*n + i - 4] = __builtin_amdgcn_perm(hi, lo, 0x07050301);
++            lo &= 0x00FF00FF;
++            hi &= 0x00FF00FF;
++        }
++    }
++    uint32_t qh = __builtin_amdgcn_perm(0, b.q1.z, 0x0C010C00);
++#pragma unroll
++    for (int n = 0; n < 2; ++n) {
++        const uint32_t w0 = qh*3;
++        const uint32_t w1 = (w0 & 0x00FF00FF)*3;
++        x[30 + n] = __builtin_amdgcn_perm(w1, w0, 0x07050301);
++        qh = w1 & 0x00FF00FF;
++    }
++}
++
++template <int J>
++__launch_bounds__(PTQ1_0_NAVI14_NWARPS*32, 1)
++static __global__ void mul_mat_ptq1_0_navi14(
++        const block_ptq1_0 * __restrict__ x, const ptq1_0_navi14_src1 * __restrict__ y, float * __restrict__ dst,
++        const int nblocks, const int nrows, const int ncols_dst, const int ngroups_y, const int64_t stride_col_dst) {
++    const int tid = threadIdx.y*32 + threadIdx.x;
++    const int row = blockIdx.y*PTQ1_0_NAVI14_NWARPS*32 + tid;
++
++    x += int64_t(min(row, nrows - 1))*nblocks;
++    y += blockIdx.x*(J/8);
++
++    float sum[J] = {0.0f};
++    int prefetch = 0;
++
++    for (int ib = 0; ib < nblocks; ++ib, y += ngroups_y) {
++        const ptq1_0_navi14_block bx = ptq1_0_navi14_load(x + ib);
++        const float d = __builtin_bit_cast(_Float16, (uint16_t) (bx.q1.z >> 16));
++        int xq[32];
++        ptq1_0_navi14_unpack(bx, xq);
++
++        // the threads load the cache lines of the next 128 values, this hides most of the latency of the scalar loads
++        asm volatile("" :: "v"(prefetch));
++        const ptq1_0_navi14_src1 * y_next = ib + 1 < nblocks ? y + ngroups_y : y;
++        prefetch = *(const int *) ((const char *) y_next + min(128*tid, J/8*17*64 - 64));
++
++#pragma unroll
++        for (int jg = 0; jg < J/8; ++jg) {
++            const ptq1_0_navi14_int16 ycol = ptq1_0_navi14_load_scalar(y[jg].col);
++#pragma unroll
++            for (int j = 0; j < 8; j += 2) {
++                ptq1_0_navi14_int16 yq[4];
++#pragma unroll
++                for (int l = 0; l < 4; ++l) {
++                    yq[l] = ptq1_0_navi14_load_scalar(y[jg].qs[j] + 64*l); // 2 columns
++                }
++#pragma unroll
++                for (int jj = 0; jj < 2; ++jj) {
++                    int dot = ycol[2*(j + jj)];
++#pragma unroll
++                    for (int l = 0; l < 32; ++l) {
++                        dot = ggml_cuda_dp4a(yq[2*jj + l/16][l % 16], xq[l], dot);
++                    }
++                    // sum += t*d, without the asm the compiler vectorizes the sums of neighboring columns and runs out of registers
++                    const float t = __int_as_float(ycol[2*(j + jj) + 1]) * dot;
++                    asm("v_fmac_f32 %0, %1, %2" : "+v"(sum[8*jg + j + jj]) : "v"(t), "v"(d));
++                }
++                __builtin_amdgcn_sched_barrier(0); // keeps the loads next to their use, there are only 106 scalar registers
++            }
++        }
++    }
++
++    if (row >= nrows) {
++        return;
++    }
++#pragma unroll
++    for (int j = 0; j < J; ++j) {
++        const int col = blockIdx.x*J + j;
++        if (col < ncols_dst) {
++            dst[col*stride_col_dst + row] = sum[j];
++        }
++    }
++}
++
++bool ggml_cuda_mul_mat_ptq1_0_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    if (ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_NAVI14 || src0->type != GGML_TYPE_PTQ1_0 || src1->type != GGML_TYPE_F32 ||
++            !ggml_is_matrix(src0) || !ggml_is_contiguous(src0) || !ggml_is_matrix(src1)) {
++        return false;
++    }
++
++    const int     nblocks        = src0->ne[0]/QK_PTQ1_0;
++    const int     nrows          = src0->ne[1];
++    const int     ncols          = src1->ne[1];
++    const int     nblocks_rows   = (nrows + PTQ1_0_NAVI14_NWARPS*32 - 1)/(PTQ1_0_NAVI14_NWARPS*32); // CUDA blocks
++    const int64_t stride_col_dst = dst->nb[1]/sizeof(float);
++    cudaStream_t  stream         = ctx.stream();
++
++    // Tiles with J columns, then one smaller tile if the other columns fit into it.
++    // Small tiles give more waves, large tiles unpack the weights less often.
++    const int nblocks32 = nblocks_rows*(ncols/32);
++    const int J         = nblocks32 >= 70 ? 64 : nblocks32 >= 28 ? 32 : 16;
++    int ncols_rest = ncols % J;
++    int J_rest     = 16;
++    while (J_rest < ncols_rest) {
++        J_rest *= 2;
++    }
++    if (J_rest == J) {
++        ncols_rest = 0;
++    }
++    const int ncols_full = ncols - ncols_rest;
++
++    const int ngroups_y = (GGML_PAD(ncols_full, J) + J_rest)/8;
++    ggml_cuda_pool_alloc<ptq1_0_navi14_src1> y(ctx.pool(), size_t(nblocks)*ngroups_y);
++
++    ggml_cuda_kernel_launch(quantize_mm_ptq1_0_navi14, ggml_cuda_kernel_launch_params(dim3(ncols, nblocks), dim3(QK_PTQ1_0/4), 0, stream),
++        (const float *) src1->data, y.get(), int64_t(src1->nb[1]/sizeof(float)), ngroups_y);
++
++    const auto launch = [&](const int J, const int col0, const int ncols_dst) {
++        const auto kernel = J == 16 ? mul_mat_ptq1_0_navi14<16> : J == 32 ? mul_mat_ptq1_0_navi14<32> : mul_mat_ptq1_0_navi14<64>;
++        ggml_cuda_kernel_launch(kernel,
++            ggml_cuda_kernel_launch_params(dim3((ncols_dst + J - 1)/J, nblocks_rows), dim3(32, PTQ1_0_NAVI14_NWARPS), 0, stream),
++            (const block_ptq1_0 *) src0->data, y.get() + col0/8, (float *) dst->data + col0*stride_col_dst,
++            nblocks, nrows, ncols_dst, ngroups_y, stride_col_dst);
++    };
++
++    if (ncols_full > 0) {
++        launch(J, 0, ncols_full);
++    }
++    if (ncols_rest > 0) {
++        launch(J_rest, ncols_full, ncols_rest);
++    }
++    return true;
++}
++
++#else // defined(GGML_USE_HIP) && defined(GGML_HIP_GFX1012)
++
++bool ggml_cuda_mul_mat_vec_ptq1_0_navi14(
++        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, const ggml_cuda_mm_fusion_args_host * fusion) {
++    GGML_UNUSED_VARS(ctx, src0, src1, dst, fusion);
++    return false;
++}
++
++bool ggml_cuda_mul_mat_ptq1_0_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    GGML_UNUSED_VARS(ctx, src0, src1, dst);
++    return false;
++}
++
++#endif // defined(GGML_USE_HIP) && defined(GGML_HIP_GFX1012)
+diff --git a/ggml/src/ggml-cuda/ptq1_0-navi14.cuh b/ggml/src/ggml-cuda/ptq1_0-navi14.cuh
+new file mode 100644
+index 000000000..05cabe7b3
+--- /dev/null
++++ b/ggml/src/ggml-cuda/ptq1_0-navi14.cuh
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include "common.cuh"
++
++// PTQ1_0 kernels for RX 5500 XT. They return false without any work if the tensors are not supported.
++
++bool ggml_cuda_mul_mat_vec_ptq1_0_navi14(
++    ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, const ggml_cuda_mm_fusion_args_host * fusion);
++
++bool ggml_cuda_mul_mat_ptq1_0_navi14(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/vendors/hip.h b/ggml/src/ggml-cuda/vendors/hip.h
+index 55b47a678..6b4865076 100644
+--- a/ggml/src/ggml-cuda/vendors/hip.h
++++ b/ggml/src/ggml-cuda/vendors/hip.h
+@@ -333,3 +333,33 @@ static __device__ __forceinline__ uint32_t ggml_hip_perm(const uint32_t hi, cons
+     return __builtin_amdgcn_perm(hi, lo, sel);
+ #endif // __has_builtin(__builtin_amdgcn_is_invocable)
+ }
++
++// DPP control codes.
++#define GGML_HIP_DPP_QUAD_PERM_1032  0x0b1 // quad_perm:[1,0,3,2]
++#define GGML_HIP_DPP_QUAD_PERM_2301  0x04e // quad_perm:[2,3,0,1]
++#define GGML_HIP_DPP_ROW_HALF_MIRROR 0x141 // row_half_mirror
++#define GGML_HIP_DPP_ROW_ROR_8       0x128 // row_ror:8
++#define GGML_HIP_DPP_ROW_BCAST_15    0x142 // row_bcast:15, GCN/CDNA only
++#define GGML_HIP_DPP_ROW_BCAST_31    0x143 // row_bcast:31, GCN/CDNA only
++#define GGML_HIP_DPP_WAVE_ROR_1      0x13c // wave_ror:1
++
++// DS swizzle mask codes.
++#define GGML_HIP_SWIZZLE_SWAP16      0x401F // XOR16 within each 32-lane group
++
++template <int dpp_ctrl, typename T>
++static __device__ __forceinline__ T ggml_hip_dpp_update(T x) {
++    static_assert(sizeof(T) == 4, "DPP updates require 32-bit values");
++    union { T t; int i; } value;
++    value.t = x;
++    value.i = __builtin_amdgcn_update_dpp(value.i, value.i, dpp_ctrl, 0xf, 0xf, true);
++    return value.t;
++}
++
++template <int swizzle_mask, typename T>
++static __device__ __forceinline__ T ggml_hip_swizzle(T x) {
++    static_assert(sizeof(T) == 4, "DS swizzle requires 32-bit values");
++    union { T t; int i; } value;
++    value.t = x;
++    value.i = __builtin_amdgcn_ds_swizzle(value.i, swizzle_mask);
++    return value.t;
++}
+diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
+index 4f4e9c1b4..b65030449 100644
+--- a/ggml/src/ggml-hip/CMakeLists.txt
++++ b/ggml/src/ggml-hip/CMakeLists.txt
+@@ -87,6 +87,10 @@ endif()
+ 
+ add_compile_definitions(GGML_USE_HIP)
+ 
++if ("${CMAKE_HIP_ARCHITECTURES};${GPU_TARGETS};${AMDGPU_TARGETS}" MATCHES "gfx1012")
++    add_compile_definitions(GGML_HIP_GFX1012)
++endif()
++
+ if (GGML_CUDA_FORCE_MMQ)
+     add_compile_definitions(GGML_CUDA_FORCE_MMQ)
+ endif()

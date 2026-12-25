@@ -13,8 +13,9 @@ case $cmd in
     chat|server)
         m=$P/models/Qwen3-4B-Q4_K_M.gguf; [[ $1 == *.gguf ]] && { m=$1; shift; }
         [ -f "$m" ] || { echo "no model: $m   (get it with: ./install.sh model)"; exit 1; }
+        d=llama-gfx1012; [[ $m == *PTQ1_0* ]] && d=prism-hip   # ./install.sh bonsai
         b=llama-cli; [ "$cmd" = server ] && b=llama-server
-        exec python3 "$P/gpu_guard.py" "$P/build/llama-gfx1012/bin/$b" -m "$m" -ngl 99 -fa on -c 8192 "$@" ;;
+        exec python3 "$P/gpu_guard.py" "$P/build/$d/bin/$b" -m "$m" -ngl 99 -fa on -c 8192 "$@" ;;
     python)
         export TORCH_DISABLE_NATIVE_JIT=1 HF_HOME=${HF_HOME:-$P/.cache/hf} ROCBLAS_TENSILE_LIBPATH=$P/out/rocblas-gfx1012
         exec python3 "$P/gpu_guard.py" env LD_PRELOAD="$P/build/miopen/lib/libMIOpen.so.1" "$P/.venv/bin/python" "$@" ;;

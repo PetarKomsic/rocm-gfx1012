@@ -14,6 +14,8 @@ Only what was really done and measured, on one RX 5500 XT 8 GB (22 CUs), in Dece
 | `llama/06-attention-registers` | pp512 1149 -> 1277 t/s | `tests/fa.sh`, `OP=FLASH_ATTN_EXT tests/ops.sh` |
 | `llama/07-attention-few-queries` | 7B with 4096 tokens in the context: generation 28.5 -> 39.3 t/s | `tests/fa.sh`, `tests/depth.sh` |
 | `llama/08-reuse-quantized-src1` | generation 62.5 -> 63.7 t/s | `tests/mmq.sh` |
+| `llama/09-concat-transpose` (PrismML) | Ornith 9B (Qwen3.5 architecture): pp512 610 -> 638 t/s | `OP=CONCAT tests/ops.sh` |
+| `llama-prism-navi14` for the fork of PrismML | Ternary Bonsai 27B: pp512 64 -> 210, generation 9.2 -> 24.5 t/s | `tests/tools/ptq1_0-shapes.cpp`, `test-backend-ops -p ptq1_0` |
 | `gfx1010-tuned-rocblas-i8.diff` with fekoester's script: navi21 Tensile logic for gfx1012 | fp16 training up to 20 times faster | `tests/accuracy.py`, `tests/rocblas_i8.py` |
 | `miopen-gfx1012.diff` (PelaGB17) | RNN, GRU and LSTM work | `tests/accuracy.py rnn conv fuzz_conv` |
 
@@ -95,6 +97,21 @@ Perplexity old -> new: 4B 9.971 -> 9.965, 7B 6.397 -> 6.391. Endurance (`tests/t
 The Q8_0 kernel has one known slow case: 32 to 47 tokens with matrices of about 19000 rows (7B size) are up to 30 % slower than with the old kernel.
 
 A build for `gfx10-1-generic` gives wrong results in generation, also with the original `mmvq.cu` (177 of 2845 tests). This is an older llama.cpp fault. The new kernels are used only in builds for `gfx1012` (`GGML_HIP_GFX1012`).
+
+## Ternary Bonsai (PTQ1_0) in the fork of PrismML
+
+A block has 128 weights in 28 bytes: 5 trits per byte and one fp16 scale. Raw records: `logs/llama-prism.txt`.
+
+- Generation: the trits are never unpacked. With S = 256*(byte ^ 0x80) as a 16 bit number, 3*S[n] - S[n+1] is 65536*(trit - 1), so the dot product needs one packed multiplication and one `v_dot2_i32_i16` per 2 weights. The input is quantized to 16 bits, which is more accurate than the usual 8.
+- Generation: each thread keeps the coefficients of one block of 128 columns in registers and walks over the rows, 24 waves per WGP. 132 to 352 waves in total were not faster than 264, and loading two rows ahead did not help.
+- Prompt: the same idea as `mmq-navi14.cu`, with the trits unpacked to {0,1,2} in registers and the input in scalar registers.
+- The fork had an older `gated_delta_net.cu` and used `ds_bpermute` for sums over a wave. Both taken from upstream: prompt 191 -> 210 t/s.
+- Checks: `MUL_MAT` 273/273 and `MUL_MAT_VEC_FUSION` 137/137 for ptq1_0, `GATED_DELTA_NET` 74/74, 99 awkward shapes against an exact computation. Perplexity of the 27B model on a short text: ROCm 5.586, Vulkan 5.599.
+
+## The CPU is not a good reference for Qwen3.5 models
+
+Ornith 9B Q4_K_M, 2 x 512 tokens, mean KL divergence against Vulkan: ROCm in batches 0.0020, ROCm token by token 0.0021, CPU backend 0.0174.
+In chats of up to 5000 tokens the top log probabilities differ by about 0.8 between ROCm and Vulkan, and by the same amount between Vulkan with one and with two parallel chats. The CPU differs by about 1.8. So compare such models with Vulkan, and judge a difference against the noise of Vulkan with itself.
 
 ## How close this is to the limits of the card
 

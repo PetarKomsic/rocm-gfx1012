@@ -2,19 +2,23 @@
 # Downloads and builds everything for the RX 5500 / 5500 XT (gfx1012). Needs no sudo, all files stay in this folder.
 #   ./install.sh            PyTorch, rocBLAS, MIOpen and llama.cpp
 #   ./install.sh model      language model for ./run.sh chat (2.5 GB)
+#   ./install.sh bonsai     after the first one: llama.cpp for Ternary Bonsai models and the 9B model (2 GB)
 # If it was interrupted, run it again: it continues with the first unfinished step.
 # Environment: JOBS=number of parallel jobs, PYTHON=python3.x
 set -euo pipefail
 P=$(cd "$(dirname "$0")" && pwd); cd "$P"; L=$P/build/install; mkdir -p "$L" src
 unset HSA_OVERRIDE_GFX_VERSION
 
+model() { # model REPOSITORY FILE SHA256
+    local m=models/$2; mkdir -p models
+    [ -f $m ] || curl -fL -C - -o $m.part https://huggingface.co/$1/resolve/main/$2
+    [ -f $m ] || { echo "$3  $m.part" | sha256sum -c && mv $m.part $m; }
+}
 if [ "${1:-}" = model ]; then
-    m=models/Qwen3-4B-Q4_K_M.gguf; mkdir -p models
-    [ -f $m ] || curl -fL -C - -o $m.part https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf
-    [ -f $m ] || { echo "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5  $m.part" | sha256sum -c && mv $m.part $m; }
+    model Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
     echo "The model is ready: ./run.sh chat"; exit
 fi
-[ $# = 0 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 1; }
+[ $# = 0 ] || [ "$1" = bonsai ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 1; }
 
 # --- check the computer
 missing=
@@ -59,12 +63,19 @@ rocblas() {
     PYTHON=$P/.venv/bin/python ARCH=gfx1012 OUT=$P/out/rocblas-gfx1012 JOBS=$JOBS nice -n 10 src/gfx1010-tuned-rocblas/scripts/build.sh
     rm -rf src/gfx1010-tuned-rocblas/_build   # 1.6 GB of intermediate files
 }
-llama() {
+build_llama() { # build_llama SOURCE BUILD
     rocm
-    fetch src/llama-gfx1012 https://github.com/ggml-org/llama.cpp 1579b02545274244eb159d204218d8dfab37baf0 'llama/*.patch'
-    cmake -S src/llama-gfx1012 -B build/llama-gfx1012 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DGPU_TARGETS=gfx1012 -DLLAMA_CURL=OFF \
+    cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DGPU_TARGETS=gfx1012 -DLLAMA_CURL=OFF \
         -DCMAKE_HIP_COMPILER="$R/lib/llvm/bin/clang++" -DCMAKE_HIP_COMPILER_ROCM_ROOT="$R" -DCMAKE_PREFIX_PATH="$R"
-    nice -n 10 ninja -C build/llama-gfx1012 -j "$JOBS" bin/llama-cli bin/llama-server bin/llama-bench bin/test-backend-ops
+    nice -n 10 ninja -C "$2" -j "$JOBS" bin/llama-cli bin/llama-server bin/llama-bench bin/test-backend-ops
+}
+llama() {
+    fetch src/llama-gfx1012 https://github.com/ggml-org/llama.cpp 1579b02545274244eb159d204218d8dfab37baf0 'llama/*.patch'
+    build_llama src/llama-gfx1012 build/llama-gfx1012
+}
+prism() { # upstream llama.cpp does not know the PTQ1_0 type
+    fetch src/llama-prism https://github.com/PrismML-Eng/llama.cpp 30256a29ac568755d53fc5ee2eea3facd0a780a9 llama-prism-navi14.patch
+    build_llama src/llama-prism build/prism-hip
 }
 package() { # headers that MIOpen needs, checked by SHA-256
     local d=src/deps/$1; rm -rf "$d"; mkdir -p "$d"
@@ -88,6 +99,12 @@ miopen() {
     find build/miopen \( -name '*.o' -o -name '*.a' \) -delete
 }
 
+if [ "${1:-}" = bonsai ]; then
+    [ -d .venv ] || { echo "Run ./install.sh first."; exit 1; }
+    step prism "llama.cpp for Ternary Bonsai models" prism
+    model prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PTQ1_0.gguf 3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b
+    echo "Done. Try: ./run.sh chat models/Ternary-Bonsai-2-9B-PTQ1_0.gguf"; exit
+fi
 echo "Python: $PYTHON, parallel jobs: $JOBS. The first run takes long (a download of several GB and the builds)."
 step pytorch "PyTorch and ROCm packages" pytorch
 step rocblas "matrix multiplication for PyTorch" rocblas
