@@ -9,8 +9,9 @@ unset HSA_OVERRIDE_GFX_VERSION
 export TORCH_DISABLE_NATIVE_JIT=1
 export GPU_LOCKED=1   # the lock is already held, so ./run.sh inside a test does not ask for it again
 H=$(ls -d "$(dirname "$(grep -lsE '^0x(7340|7341|7347|734f)$' /sys/class/drm/card?/device/device | head -1)")"/hwmon/hwmon* | head -1); max=$(mktemp)
+[ -r "$H/temp2_input" ] || { echo "[gpu.sh] no temperature sensor of the card, the test was not started"; exit 1; }
 # hotspot; at 100 C stop the test (the critical limit of the card is 105)
-( m=0; while kill -0 $$; do c=$(( $(< "$H/temp2_input")/1000 )); ((c > m)) && echo $((m = c)) > "$max"; ((c < 100)) || pkill -P $$ -x timeout; sleep 1; done ) 9>&- > /dev/null 2>&1 & w=$!
+( m=0; while kill -0 $$; do c=$(cat "$H/temp2_input") || c=999000; c=$((c/1000)); ((c > m)) && echo $((m = c)) > "$max"; ((c < 100)) || pkill -P $$ -x timeout; sleep 1; done ) 9>&- > /dev/null 2>&1 & w=$!
 since=$(date '+%F %T')
 timeout -k 10 "$t" "$@"
 rc=$?

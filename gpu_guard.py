@@ -43,12 +43,28 @@ def tree(pid):
     return [pid, *(x for c in children for x in tree(int(c)))]
 
 
-def send(pid, sig):
-    for p in tree(pid):
+def send(pids, sig):
+    for p in pids:
         try:
             os.kill(p, sig)
         except ProcessLookupError:
             pass
+
+
+def reader(f):
+    """Reads the sensor in C. A failed reading repeats the last one, after 10 s of failures the program is stopped."""
+    last, failed = 0, 0
+
+    def temp():
+        nonlocal last, failed
+        try:
+            last, failed = int(f.read_text()) // 1000, 0
+        except OSError:
+            failed += 1
+            if failed * STEP >= 10:
+                last = 999
+        return last
+    return temp
 
 
 def guard(command, temp):
@@ -57,7 +73,7 @@ def guard(command, temp):
     child = subprocess.Popen(command, preexec_fn=lambda: libc.prctl(1, signal.SIGKILL))
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the program gets Ctrl-C from the terminal itself
     for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, lambda n, _: (send(child.pid, signal.SIGCONT), child.send_signal(n)))
+        signal.signal(s, lambda n, _: [send(tree(child.pid), x) for x in (signal.SIGCONT, n)])
     highest, pauses, paused, start = 0, 0, 0.0, time.monotonic()
     recent = deque(maxlen=WINDOW)
 
@@ -67,21 +83,23 @@ def guard(command, temp):
         t = sum(recent) / len(recent) if len(recent) == WINDOW else 0
         if t >= STOP:
             print(f"[guard] {t:.0f} C: stopping the program", file=sys.stderr)
-            child.terminate()
+            pids = tree(child.pid)  # listed now: once the program ends, its descendants cannot be found
+            send(pids, signal.SIGTERM)
             try:
                 child.wait(10)
             except subprocess.TimeoutExpired:
-                child.kill()
+                pass
+            send(pids, signal.SIGKILL)
         elif t >= HOT:
             if not pauses:
                 print(f"[guard] {t:.0f} C: program paused until the card is down to {COOL} C (later pauses are silent)", file=sys.stderr)
             pauses += 1
             a = time.monotonic()
-            send(child.pid, signal.SIGSTOP)
-            while (t := temp()) > COOL:
+            send(tree(child.pid), signal.SIGSTOP)
+            while COOL < (t := temp()) < 999:
                 highest = max(highest, t)
                 time.sleep(STEP)
-            send(child.pid, signal.SIGCONT)
+            send(tree(child.pid), signal.SIGCONT)
             paused += time.monotonic() - a
             recent.clear()
         try:
@@ -100,11 +118,4 @@ if __name__ == "__main__":
     if not f:
         print("[guard] no temperature sensor found, running without protection", file=sys.stderr)
         os.execvp(sys.argv[1], sys.argv[1:])
-
-    def temp():
-        try:
-            return int(f.read_text()) // 1000
-        except OSError:  # one failed reading must not end hours of training
-            return 0
-
-    sys.exit(guard(sys.argv[1:], temp))
+    sys.exit(guard(sys.argv[1:], reader(f)))
